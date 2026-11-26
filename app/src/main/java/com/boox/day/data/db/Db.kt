@@ -100,7 +100,7 @@ class Converters {
 
 @Database(
     entities = [Folder::class, Notebook::class, Page::class, Stroke::class, Image::class, Kv::class, DayPage::class, CalendarEvent::class, TextAnnotation::class, BooxNoteIndex::class, BooxNoteLink::class, BooxNoteSemanticAggregate::class, Task::class, RecurringTaskTemplate::class, RecurringTaskException::class, Attachment::class, LocalEvent::class, LocalCalendar::class, SummaryCache::class, ConnectedAccountEntity::class, CalendarSelectionEntity::class, UnifiedOcrPage::class, UnifiedOcrText::class, EntityCooccurrence::class, UserActivityPattern::class, TaskSyncLink::class, TaskSyncOutboxEntry::class, TaskSyncList::class, CalDavAccount::class, CalDavCalendar::class, CalDavResource::class, CalDavTaskFile::class],
-    version = CURRENT_DB_VERSION,  // v35: note links without a calendar_events key; v32: CalDAV accounts, calendars, event files; v31: task sync merge; v30: task sync tables, accounts unique per provider+server+email (v29: What's New dropped)
+    version = CURRENT_DB_VERSION,  // v36: task rowSpan; v35: note links without a calendar_events key; v32: CalDAV accounts, calendars, event files; v31: task sync merge; v30: task sync tables, accounts unique per provider+server+email (v29: What's New dropped)
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -351,7 +351,8 @@ abstract class AppDatabase : RoomDatabase() {
                                 MIGRATION_31_32,
                                 MIGRATION_32_33,
                                 MIGRATION_33_34,
-                                MIGRATION_34_35
+                                MIGRATION_34_35,
+                                MIGRATION_35_36
                             )
 
                     // No destructive fallback in any build (plan T2, Oct 2026): the real-data

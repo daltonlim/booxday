@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -144,6 +145,9 @@ class TaskCardActions(
     val onMoveUp: (() -> Unit)? = null,
     val onMoveDown: (() -> Unit)? = null,
     val onMoveToRow: ((Int) -> Unit)? = null,
+    /** One row less / more for the task's handwriting (tasks/TaskRowSpans); null: can't change. */
+    val onFewerLines: (() -> Unit)? = null,
+    val onMoreLines: (() -> Unit)? = null,
     val onAddTypedSubtask: ((String) -> Unit)? = null,
     val onAddHandwrittenSubtask: (() -> Unit)? = null,
     val onToggleSubtaskParent: (() -> Unit)? = null
@@ -386,6 +390,14 @@ private fun MainList(
             onMoveUp = actions.onMoveUp,
             onMoveDown = actions.onMoveDown,
             onOpenPicker = if (actions.onMoveToRow != null) ({ go(TaskCardScreen.Order) }) else null
+        )
+    }
+    if (actions.onFewerLines != null || actions.onMoreLines != null) {
+        LinesLine(
+            rows = task.rowSpan.coerceAtLeast(1),
+            maxRows = actions.totalRows - task.rowIndex,
+            onFewer = actions.onFewerLines,
+            onMore = actions.onMoreLines
         )
     }
     val due = TaskDueDates.toLocalDate(task.dueDay)
@@ -755,33 +767,48 @@ private fun OrderLine(
             modifier = Modifier.weight(1f)
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .height(EInkTheme.Global.touchTarget)
-                    .widthIn(min = 52.dp)
-                    .background(if (canUp) EInkTheme.Colors.background else EInkTheme.Colors.lightGray, RoundedCornerShape(EInkTheme.Global.cornerRadius))
-                    .border(1.5.dp, if (canUp) EInkTheme.Colors.primary else EInkTheme.Colors.gray, RoundedCornerShape(EInkTheme.Global.cornerRadius))
-                    .noRippleClickable(enabled = canUp) { onMoveUp?.invoke() }
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("↑ Up", fontSize = EInkTheme.Typography.bodyMedium, fontWeight = FontWeight.Bold, color = if (canUp) EInkTheme.Colors.primary else EInkTheme.Colors.darkGray)
-            }
-            Box(
-                Modifier
-                    .height(EInkTheme.Global.touchTarget)
-                    .widthIn(min = 64.dp)
-                    .background(if (canDown) EInkTheme.Colors.background else EInkTheme.Colors.lightGray, RoundedCornerShape(EInkTheme.Global.cornerRadius))
-                    .border(1.5.dp, if (canDown) EInkTheme.Colors.primary else EInkTheme.Colors.gray, RoundedCornerShape(EInkTheme.Global.cornerRadius))
-                    .noRippleClickable(enabled = canDown) { onMoveDown?.invoke() }
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("↓ Down", fontSize = EInkTheme.Typography.bodyMedium, fontWeight = FontWeight.Bold, color = if (canDown) EInkTheme.Colors.primary else EInkTheme.Colors.darkGray)
-            }
+            StepButton("↑ Up", canUp, 52.dp) { onMoveUp?.invoke() }
+            StepButton("↓ Down", canDown, 64.dp) { onMoveDown?.invoke() }
         }
     }
     Thin()
+}
+
+/** How many rows the task's handwriting takes, with − and + (tasks/TaskRowSpans). */
+@Composable
+private fun LinesLine(rows: Int, maxRows: Int, onFewer: (() -> Unit)?, onMore: (() -> Unit)?) {
+    val canFewer = onFewer != null && rows > 1
+    val canMore = onMore != null && rows < maxRows
+    Row(Modifier.fillMaxWidth().heightIn(min = ROW_HEIGHT), verticalAlignment = Alignment.CenterVertically) {
+        Text("Lines", fontSize = EInkTheme.Typography.bodyLarge, color = EInkTheme.Colors.darkGray, modifier = Modifier.width(LABEL_WIDTH))
+        Text(
+            if (rows == 1) "1 line" else "$rows lines",
+            fontSize = EInkTheme.Typography.bodyLarge,
+            color = EInkTheme.Colors.primary,
+            modifier = Modifier.weight(1f)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            StepButton("−", canFewer, 52.dp) { onFewer?.invoke() }
+            StepButton("+", canMore, 52.dp) { onMore?.invoke() }
+        }
+    }
+    Thin()
+}
+
+@Composable
+private fun StepButton(label: String, enabled: Boolean, minWidth: Dp, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .height(EInkTheme.Global.touchTarget)
+            .widthIn(min = minWidth)
+            .background(if (enabled) EInkTheme.Colors.background else EInkTheme.Colors.lightGray, RoundedCornerShape(EInkTheme.Global.cornerRadius))
+            .border(1.5.dp, if (enabled) EInkTheme.Colors.primary else EInkTheme.Colors.gray, RoundedCornerShape(EInkTheme.Global.cornerRadius))
+            .noRippleClickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, fontSize = EInkTheme.Typography.bodyMedium, fontWeight = FontWeight.Bold, color = if (enabled) EInkTheme.Colors.primary else EInkTheme.Colors.darkGray)
+    }
 }
 
 @Composable

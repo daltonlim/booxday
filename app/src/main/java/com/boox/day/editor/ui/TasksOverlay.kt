@@ -62,6 +62,7 @@ import com.boox.day.data.db.Task
 import com.boox.day.ui.theme.EInkTheme
 import com.boox.day.ui.theme.LayoutProfiles
 import com.boox.day.data.db.TaskDueDates
+import com.boox.day.tasks.TaskRowSpans
 
 /**
  * Width of the control column containing checkbox, priority, due date, and move buttons.
@@ -135,7 +136,10 @@ fun TasksControlColumn(
         // Top spacer to match toolbar overlay offset - keeps rows aligned with canvas lines
         Spacer(modifier = Modifier.height(TASKS_TOOLBAR_OFFSET))
 
+        val shownSpans = TaskRowSpans.shownSpans(tasks)
         tasks.forEachIndexed { index, task ->
+            // A tall task's rows below it are drawn as part of it
+            val rowsTaken = shownSpans[index] ?: return@forEachIndexed
             // key() provides stable identity to reduce unnecessary recomposition
             key(task.id) {
                 val hasContent = taskHasContent(task)
@@ -148,8 +152,7 @@ fun TasksControlColumn(
                     isSubtask = isSubtask,
                     dueDay = task.dueDay,
                     hasContent = hasContent,
-                    rowIndex = index,
-                    totalRows = tasks.size,
+                    showDivider = index + rowsTaken < tasks.size,
                     isDragTarget = dragTargetRow == index,
                     onCheckboxToggle = { onCheckboxToggle(task) },
                     onOpenMenu = { onChevronTap(task) },
@@ -171,7 +174,7 @@ fun TasksControlColumn(
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(rowsTaken.toFloat())
                 )
             }
         }
@@ -192,8 +195,7 @@ private fun TaskControlRow(
     isSubtask: Boolean = false,
     dueDay: String?,
     hasContent: Boolean,
-    rowIndex: Int,
-    totalRows: Int,
+    showDivider: Boolean,
     isDragTarget: Boolean = false,
     onCheckboxToggle: () -> Unit,
     onOpenMenu: () -> Unit,
@@ -327,7 +329,7 @@ private fun TaskControlRow(
         }
 
         // Horizontal divider between rows (except last)
-        if (rowIndex < totalRows - 1) {
+        if (showDivider) {
             Divider(
                 color = EInkTheme.TasksTab.rowDividerColor,
                 thickness = EInkTheme.TasksTab.rowDividerThickness,
@@ -347,6 +349,7 @@ private fun TaskControlRow(
 @Composable
 fun TasksLinesOverlay(
     rowCount: Int = EInkTheme.TasksTab.rowCount,
+    hiddenLines: Set<Int> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val lineColor = EInkTheme.TasksTab.rowDividerColor
@@ -366,6 +369,7 @@ fun TasksLinesOverlay(
                 onDrawBehind {
                     // Draw a horizontal line at the BOTTOM of each row (row separators)
                     for (i in 0 until rowCount) {
+                        if (i in hiddenLines) continue  // inside a tall task
                         val y = topOffsetPx + (i + 1) * rowHeight
                         drawLine(
                             color = lineColor,

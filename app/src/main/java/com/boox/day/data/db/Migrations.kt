@@ -883,3 +883,10 @@ val MIGRATION_34_35 = object : Migration(34, 35) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_boox_note_links_needsAttention` ON `boox_note_links` (`needsAttention`)")
     }
 }
+
+/** v35 → v36: a task can take several rows of its page (rowSpan, tasks/TaskRowSpans). */
+val MIGRATION_35_36 = object : Migration(35, 36) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `task` ADD COLUMN `rowSpan` INTEGER NOT NULL DEFAULT 1")
+    }
+}

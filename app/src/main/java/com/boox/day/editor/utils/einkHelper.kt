@@ -15,7 +15,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
-import androidx.compose.ui.unit.dp
 import com.boox.day.TAG
 import com.boox.day.data.datastore.AppSettings
 import com.boox.day.data.datastore.GlobalAppSettings
@@ -275,21 +274,6 @@ fun onSurfaceDestroy(view: View, touchHelper: TouchHelper) {
 }
 
 /**
- * Right edge of the pen's limit rect, in view coordinates. When the view reaches the screen's
- * right edge, the rect extends past it: the digitizer reports the last ~1mm of glass beyond the
- * display width, and the SDK drops every point outside the limit rect.
- */
-fun penLimitRight(view: View): Int {
-    val location = IntArray(2)
-    view.getLocationInWindow(location)
-    val reachesRightEdge = location[0] + view.width >= view.rootView.width
-    return if (reachesRightEdge) view.width + convertDpToPixel(PEN_EDGE_OVERSCAN, view.context).toInt()
-    else view.width
-}
-
-private val PEN_EDGE_OVERSCAN = 16.dp
-
-/**
  * Sets up the drawing surface with proper limit and exclude rects.
  * @return true if raw drawing was opened and enabled, false if it was skipped due to overlay
  */
@@ -308,13 +292,14 @@ fun setupSurface(
         touchHelper.closeRawDrawing()
     }
 
+    // Store view dimensions locally before using in Rect
+    val viewWidth = view.width
     val viewHeight = view.height
 
     // FIX: Use screen width for exclude rect to cover the entire toolbar
     // The SharedToolbar spans full screen width, but DrawCanvas may be slightly narrower
     // Using view width caused right-side toolbar buttons (chevrons) to not receive stylus input
-    val limitRight = penLimitRight(view)
-    val screenWidth = maxOf(view.context.resources.displayMetrics.widthPixels, limitRight)
+    val screenWidth = view.context.resources.displayMetrics.widthPixels
 
     val isMemosCanvas = (view as? DrawCanvas)?.isMemosCanvas ?: true
     val controlWidthPx = if (isMemosCanvas) 0 else convertDpToPixel(TASKS_CONTROL_COLUMN_WIDTH, view.context).toInt()
@@ -337,9 +322,9 @@ fun setupSurface(
     // DO NOT use screen-absolute coordinates - tested and breaks stylus completely
     val limitRect =
         if (GlobalAppSettings.current.toolbarPosition == AppSettings.Position.Top)
-            Rect(controlWidthPx, toolbarHeight, limitRight, viewHeight)
+            Rect(controlWidthPx, toolbarHeight, viewWidth, viewHeight)
         else
-            Rect(controlWidthPx, 0, limitRight, viewHeight - toolbarHeight)
+            Rect(controlWidthPx, 0, viewWidth, viewHeight - toolbarHeight)
 
     touchHelper.setLimitRect(mutableListOf(limitRect)).setExcludeRect(excludeRects)
 

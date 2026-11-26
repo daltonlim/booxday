@@ -168,6 +168,9 @@ import com.boox.day.ui.dialogs.AiSettingsDialog
 import com.boox.day.ui.dialogs.DataBackupDialog
 import com.boox.day.ui.dialogs.SearchDialog
 import com.boox.day.ui.dialogs.NoTaskSlotsDialog
+import com.boox.day.tasks.TaskRowSpans
+import com.boox.day.editor.utils.tasksTopOffset
+import com.boox.day.tasks.TaskPagination
 import com.boox.day.tasks.TaskSlotCalculator
 import com.boox.day.ui.dialogs.PartialInsertDialog
 import com.boox.day.ui.dialogs.ShowSimpleConfirmationDialog
@@ -285,6 +288,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -4649,7 +4653,6 @@ fun MainScreen(
 
                         withContext(Dispatchers.IO) {
                             val totalTasks = sortedTasks.size
-                            val pagesNeeded = (totalTasks + 9) / 10  // Ceiling division
 
                             // Build contiguous placement plan starting at row 0 of the first page in scope
                             // T5 (Oct 2026): "This page only" sorts in place on that page (it used to
@@ -4661,22 +4664,29 @@ fun MainScreen(
                             }
                             val plan = mutableListOf<PlacedSortedTask>()
                             var taskIndex = 0
+                            // A tall task keeps all its rows, on one page
+                            val rowsTakenById = tasksWithContent.associate {
+                                it.id to TaskRowSpans.span(it).coerceAtMost(TaskPagination.NORMAL_ROWS)
+                            }
+                            var pageIdx = startPage
 
-                            for (pageIdx in startPage until startPage + pagesNeeded) {
+                            while (taskIndex < totalTasks && pageIdx < startPage + totalTasks) {
                                 // Ensure page exists and get task slots
                                 val (pageTasks, _) = appRepository.taskRepository.getOrCreateTasksForPage(
                                     selectedDate,
                                     pageIdx
                                 )
 
-                                for (rowIdx in 0 until 10) {
-                                    if (taskIndex >= totalTasks) break
+                                var rowIdx = 0
+                                while (taskIndex < totalTasks) {
+                                    val rowsTaken = rowsTakenById[sortedTasks[taskIndex].taskId] ?: 1
+                                    if (rowIdx + rowsTaken > TaskPagination.NORMAL_ROWS) break
 
                                     // Get target task entity for this slot
                                     val targetTask = pageTasks.getOrNull(rowIdx)
                                     if (targetTask == null) {
                                         Log.w("MainScreen", "SMART_SORT: Missing task slot at page $pageIdx row $rowIdx")
-                                        continue
+                                        break
                                     }
 
                                     plan.add(PlacedSortedTask(
@@ -4686,7 +4696,9 @@ fun MainScreen(
                                         targetTaskId = targetTask.id
                                     ))
                                     taskIndex++
+                                    rowIdx += rowsTaken
                                 }
+                                pageIdx++
                             }
 
                             Log.i("MainScreen", "SMART_SORT: Contiguous placement plan - ${plan.size} tasks at rows 0-${plan.size - 1}")
@@ -4759,11 +4771,31 @@ fun MainScreen(
                                     targetTaskId = placedTask.targetTaskId
                                 )
                             }
+                            // The rows a tall task covers go with it, below its new row
+                            val coveredItems = plan.flatMap { placedTask ->
+                                val head = taskIdToSource[placedTask.sortedTask.taskId] ?: return@flatMap emptyList()
+                                val rowsTaken = TaskRowSpans.span(head)
+                                if (rowsTaken <= 1) return@flatMap emptyList()
+                                val targetSlots = appRepository.taskRepository.getTasksForPage(selectedDate, placedTask.targetPage)
+                                (1 until rowsTaken).mapNotNull { offset ->
+                                    val source = taskIdToSource.values.firstOrNull {
+                                        it.taskPageIndex == head.taskPageIndex && it.rowIndex == head.rowIndex + offset
+                                    } ?: return@mapNotNull null
+                                    val target = targetSlots.firstOrNull { it.rowIndex == placedTask.targetRow + offset }
+                                        ?: return@mapNotNull null
+                                    com.boox.day.data.db.TaskRepository.TaskReorderItem(
+                                        sourceTask = source,
+                                        targetPageIndex = placedTask.targetPage,
+                                        targetRowIndex = placedTask.targetRow + offset,
+                                        targetTaskId = target.id
+                                    )
+                                }
+                            }
 
                             // Execute reorder with full stroke migration + auto-priority assignment
                             val success = appRepository.taskRepository.reorderTasksWithStrokes(
                                 date = selectedDate,
-                                items = reorderItems,
+                                items = reorderItems + coveredItems,
                                 canvasHeight = actualCanvasHeight,
                                 priorityAssignments = sortPriorityAssignments
                             )
@@ -6375,11 +6407,32 @@ private fun PersistentCanvasHost(
             scope.launch { taskCard = loadTaskCard(task, startScreen) }
         }
 
-        /** Reloads the open card after a change saved elsewhere (repeat series); never reopens a closed one. */
-        fun refreshTaskCard(task: Task) {
+        /**
+         * Reloads the open card after a change saved elsewhere (repeat series); never reopens a closed one.
+         * [shownTaskId]: the row the card shows, when [task] is that task on its new row after a move.
+         */
+        fun refreshTaskCard(task: Task, shownTaskId: String = task.id) {
             scope.launch {
                 val data = loadTaskCard(task, com.boox.day.editor.ui.TaskCardScreen.Main)
-                if (taskCard?.task?.id == task.id) taskCard = data
+                if (taskCard?.task?.id == shownTaskId) taskCard = data
+            }
+        }
+
+        /** One row more or less for [task]'s handwriting (tasks/TaskRowSpans); says why when it can't. */
+        fun changeTaskLines(task: Task, delta: Int, canvasHeight: Float) {
+            scope.launch(Dispatchers.IO) {
+                val current = appRepository.taskRepository.getTaskById(task.id) ?: return@launch
+                val changed = appRepository.taskRepository.setTaskRowSpan(current.id, current.rowSpan + delta, canvasHeight)
+                withContext(Dispatchers.Main) {
+                    if (changed != null) {
+                        onTasksNeedRefresh?.invoke(null)
+                        refreshTaskCard(changed)
+                        TasksCanvasRefresh.request()
+                    } else {
+                        val why = if (delta < 0) "Erase the handwriting on its last line first" else "No room below this task"
+                        snackManager.displaySnack(SnackConf(text = why, duration = SnackConf.DURATION_STANDARD))
+                    }
+                }
             }
         }
 
@@ -6628,8 +6681,8 @@ private fun PersistentCanvasHost(
                 // 3. Build map (O(Rows)) - combines stroke detection with metadata
                 val contentMap = tasks.associate { task ->
                     val hasContent = if (task.rowIndex in 0 until rowCount) {
-                        // Check if row was marked by spatial hash OR has metadata
-                        rowsWithStrokes.contains(task.rowIndex) ||
+                        // Check if any of its rows was marked by spatial hash OR has metadata
+                        TaskRowSpans.rows(task, rowCount).any { it in rowsWithStrokes } ||
                         task.typedText?.isNotBlank() == true ||
                         task.isCompleted ||
                         task.priority.isNotEmpty()
@@ -6743,7 +6796,7 @@ private fun PersistentCanvasHost(
                             val rowCount = if (tasks.isEmpty()) 10 else tasks.size
                             val rowHeightPx = ((tasksRowsHeight.toFloat() - topOffsetPx) / rowCount).coerceAtLeast(1f)
                             val rowIdx = ((screenY - topOffsetPx) / rowHeightPx).toInt().coerceIn(0, rowCount - 1)
-                            val task = tasks.firstOrNull { it.rowIndex == rowIdx } ?: tasks.getOrNull(rowIdx)
+                            val task = TaskRowSpans.taskAt(tasks, rowIdx) ?: tasks.getOrNull(rowIdx)
                             if (task != null) {
                                 val rowBounds = com.boox.day.editor.utils.calculateRowBounds(
                                     task.rowIndex, tasksRowsHeight.toFloat(), rowCount
@@ -6765,12 +6818,13 @@ private fun PersistentCanvasHost(
                             val rowCount = if (tasks.isEmpty()) 10 else tasks.size
                             val rowHeightPx = ((tasksRowsHeight.toFloat() - topOffsetPx) / rowCount).coerceAtLeast(1f)
                             val rowIdx = ((screenY - topOffsetPx) / rowHeightPx).toInt().coerceIn(0, rowCount - 1)
-                            val task = tasks.firstOrNull { it.rowIndex == rowIdx } ?: tasks.getOrNull(rowIdx)
+                            val task = TaskRowSpans.taskAt(tasks, rowIdx) ?: tasks.getOrNull(rowIdx)
                             if (task != null && task.rowIndex > 0) {
                                 val makeSubtask = task.parentTaskId == null
+                                val coveredRows = TaskRowSpans.coveringTasks(tasks).keys
                                 val parentId = if (makeSubtask) {
                                     tasks.sortedBy { it.rowIndex }
-                                        .lastOrNull { it.rowIndex < task.rowIndex && it.parentTaskId == null }
+                                        .lastOrNull { it.rowIndex < task.rowIndex && it.parentTaskId == null && it.rowIndex !in coveredRows }
                                         ?.id
                                 } else null
                                 if (!makeSubtask || parentId != null) {
@@ -6966,6 +7020,33 @@ private fun PersistentCanvasHost(
                                     currentToggleCompleted.value(task)
                                 }
                             }
+
+                            // Handwriting running on into the row below: the task grows to show it all
+                            if (rows != TaskPagination.rowsPerPage(pageTasks.first().dayDate)) return@collect
+                            val writing = added.filter { it.id !in crossOutLines && now - it.createdAt.time <= TaskCrossOut.FRESH_STROKE_MS }
+                            if (writing.isEmpty()) return@collect
+                            val writingIds = writing.mapTo(HashSet()) { it.id }
+                            val usedRows = pageStrokes.filter { it.id !in writingIds }
+                                .mapTo(HashSet()) { getDominantRowIndex(it, canvasHeight, rows) } +
+                                pageTasks.filter {
+                                    it.isCompleted || it.priority.isNotEmpty() || it.parentTaskId != null ||
+                                        !it.typedText.isNullOrBlank() || !it.convertedText.isNullOrBlank()
+                                }.map { it.rowIndex } +
+                                TaskRowSpans.coveringTasks(pageTasks).keys
+                            val topOffset = tasksTopOffset()
+                            val rowHeight = (canvasHeight - topOffset) / rows
+                            val growth = writing.mapNotNull { line ->
+                                TaskRowSpans.grownSpan(
+                                    line.top, line.bottom, getDominantRowIndex(line, canvasHeight, rows),
+                                    topOffset, rowHeight, pageTasks, usedRows
+                                )
+                            }.maxByOrNull { it.second } ?: return@collect
+                            val grown = withContext(Dispatchers.IO) {
+                                // The repository works from the normal view's height (10 rows), also on full screen
+                                val normalHeight = GlobalAppSettings.tasksCanvasHeight.takeIf { it > 0f } ?: canvasHeight
+                                appRepository.taskRepository.setTaskRowSpan(growth.first.id, growth.second, normalHeight, writingIds)
+                            }
+                            if (grown != null) onTasksNeedRefresh?.invoke(null)
                         }
                     }
 
@@ -7079,12 +7160,13 @@ private fun PersistentCanvasHost(
                                 }
                             },
                             onSetSubtask = { task, makeSubtask ->
+                                val coveredRows = TaskRowSpans.coveringTasks(tasks).keys
                                 val parentId = if (makeSubtask) {
                                     tasks.sortedBy { it.rowIndex }
-                                        .lastOrNull { it.rowIndex < task.rowIndex && it.parentTaskId == null && taskHasInteractiveContent(it) }
+                                        .lastOrNull { it.rowIndex < task.rowIndex && it.parentTaskId == null && it.rowIndex !in coveredRows && taskHasInteractiveContent(it) }
                                         ?.id
                                         ?: tasks.sortedBy { it.rowIndex }
-                                            .lastOrNull { it.rowIndex < task.rowIndex && it.parentTaskId == null }
+                                            .lastOrNull { it.rowIndex < task.rowIndex && it.parentTaskId == null && it.rowIndex !in coveredRows }
                                             ?.id
                                 } else {
                                     null
@@ -7114,6 +7196,7 @@ private fun PersistentCanvasHost(
                     )
                     TasksLinesOverlay(
                         rowCount = if (tasks.isEmpty()) 10 else tasks.size,
+                        hiddenLines = remember(tasks) { TaskRowSpans.hiddenLines(tasks) },
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(start = TASKS_CONTROL_COLUMN_WIDTH)
@@ -7135,6 +7218,7 @@ private fun PersistentCanvasHost(
                         TaskRowHighlight(
                             rowIndex = task.rowIndex,
                             rowCount = if (tasks.isEmpty()) 10 else tasks.size,
+                            rowsTaken = TaskRowSpans.shownSpans(tasks)[tasks.indexOfFirst { it.id == task.id }] ?: 1,
                             modifier = Modifier.padding(start = TASKS_CONTROL_COLUMN_WIDTH)
                         )
                     }
@@ -7374,7 +7458,7 @@ private fun PersistentCanvasHost(
                                 if (moved != null) {
                                     withContext(Dispatchers.Main) {
                                         onTasksNeedRefresh?.invoke(null)
-                                        refreshTaskCard(moved)
+                                        refreshTaskCard(moved, shownTaskId = cardTask.id)
                                         TasksCanvasRefresh.request()
                                     }
                                 }
@@ -7386,7 +7470,7 @@ private fun PersistentCanvasHost(
                                 if (moved != null) {
                                     withContext(Dispatchers.Main) {
                                         onTasksNeedRefresh?.invoke(null)
-                                        refreshTaskCard(moved)
+                                        refreshTaskCard(moved, shownTaskId = cardTask.id)
                                         TasksCanvasRefresh.request()
                                     }
                                 }
@@ -7398,12 +7482,14 @@ private fun PersistentCanvasHost(
                                 if (moved != null) {
                                     withContext(Dispatchers.Main) {
                                         onTasksNeedRefresh?.invoke(null)
-                                        refreshTaskCard(moved)
+                                        refreshTaskCard(moved, shownTaskId = cardTask.id)
                                         TasksCanvasRefresh.request()
                                     }
                                 }
                             }
                         },
+                        onFewerLines = { changeTaskLines(cardTask, -1, tasksNormalHeight) },
+                        onMoreLines = { changeTaskLines(cardTask, 1, tasksNormalHeight) },
                         onAddTypedSubtask = if (cardTask.parentTaskId == null) {
                             { subtaskText ->
                                 scope.launch(Dispatchers.IO) {
@@ -7800,7 +7886,7 @@ private fun TasksFullScreenPages(
                 currentRefresh.value?.invoke(topSlot / pagination.NORMAL_ROWS)
                 // A tool may run right after this: wait until the page of 10 rows is shown
                 kotlinx.coroutines.withTimeoutOrNull(2_000L) {
-                    androidx.compose.runtime.snapshotFlow { currentRowCount.value }
+                    snapshotFlow { currentRowCount.value }
                         .first { it == pagination.NORMAL_ROWS }
                 }
             }

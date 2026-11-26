@@ -83,7 +83,6 @@ import com.boox.day.editor.utils.onSurfaceChanged
 import com.boox.day.editor.utils.onSurfaceDestroy
 import com.boox.day.editor.utils.onSurfaceInit
 import com.boox.day.editor.utils.partialRefreshRegionOnce
-import com.boox.day.editor.utils.penLimitRight
 import com.boox.day.editor.utils.penToStroke
 import com.boox.day.editor.utils.pointsToPath
 import com.boox.day.editor.utils.prepareForPartialUpdate
@@ -1668,11 +1667,11 @@ class DrawCanvas(
                                 //
                                 // This replicates the limit rect calculation from reactivateRawDrawing().
                                 // ═══════════════════════════════════════════════════════════════════════
+                                val viewWidth = this@DrawCanvas.width
                                 val viewHeight = this@DrawCanvas.height
                                 val toolbarHeight = if (state.hasInternalToolbar && state.isToolbarOpen)
                                     convertDpToPixel(40.dp, context).toInt() else 0
-                                val limitRight = penLimitRight(this@DrawCanvas)
-                                val screenWidth = maxOf(context.resources.displayMetrics.widthPixels, limitRight)
+                                val screenWidth = context.resources.displayMetrics.widthPixels
                                 val excludeRect = if (GlobalAppSettings.current.toolbarPosition == AppSettings.Position.Top) {
                                     Rect(0, 0, screenWidth, toolbarHeight)
                                 } else {
@@ -1680,11 +1679,11 @@ class DrawCanvas(
                                 }
                                 val controlWidthPx = convertDpToPixel(TASKS_CONTROL_COLUMN_WIDTH, context).toInt()
                                 val limitRect = if (GlobalAppSettings.current.toolbarPosition == AppSettings.Position.Top) {
-                                    if (!isMemosCanvas) Rect(controlWidthPx, toolbarHeight, limitRight, viewHeight)
-                                    else Rect(0, toolbarHeight, limitRight, viewHeight)
+                                    if (!isMemosCanvas) Rect(controlWidthPx, toolbarHeight, viewWidth, viewHeight)
+                                    else Rect(0, toolbarHeight, viewWidth, viewHeight)
                                 } else {
-                                    if (!isMemosCanvas) Rect(controlWidthPx, 0, limitRight, viewHeight - toolbarHeight)
-                                    else Rect(0, 0, limitRight, viewHeight - toolbarHeight)
+                                    if (!isMemosCanvas) Rect(controlWidthPx, 0, viewWidth, viewHeight - toolbarHeight)
+                                    else Rect(0, 0, viewWidth, viewHeight - toolbarHeight)
                                 }
                                 val canvasName = if (isMemosCanvas) "Memos" else "Tasks"
                                 val excludeRects = if (!isMemosCanvas) {
@@ -2530,8 +2529,7 @@ class DrawCanvas(
             val toolbarHeight = if (state.hasInternalToolbar && state.isToolbarOpen)
                 convertDpToPixel(40.dp, context).toInt() else 0
 
-            val limitRight = penLimitRight(this)
-            val screenWidth = maxOf(context.resources.displayMetrics.widthPixels, limitRight)
+            val screenWidth = context.resources.displayMetrics.widthPixels
             val excludeRect =
                 if (GlobalAppSettings.current.toolbarPosition == AppSettings.Position.Top) {
                     Rect(0, 0, screenWidth, toolbarHeight)
@@ -2542,11 +2540,11 @@ class DrawCanvas(
             // For Tasks tab, exclude the left control column from the raw input area
             val controlWidthPx = convertDpToPixel(TASKS_CONTROL_COLUMN_WIDTH, context).toInt()
             val limitRect = if (GlobalAppSettings.current.toolbarPosition == AppSettings.Position.Top) {
-                if (!isMemosCanvas) Rect(controlWidthPx, toolbarHeight, limitRight, viewHeight)
-                else Rect(0, toolbarHeight, limitRight, viewHeight)
+                if (!isMemosCanvas) Rect(controlWidthPx, toolbarHeight, viewWidth, viewHeight)
+                else Rect(0, toolbarHeight, viewWidth, viewHeight)
             } else {
-                if (!isMemosCanvas) Rect(controlWidthPx, 0, limitRight, viewHeight - toolbarHeight)
-                else Rect(0, 0, limitRight, viewHeight - toolbarHeight)
+                if (!isMemosCanvas) Rect(controlWidthPx, 0, viewWidth, viewHeight - toolbarHeight)
+                else Rect(0, 0, viewWidth, viewHeight - toolbarHeight)
             }
 
             if (PERF_LOGS) log.i("TOUCH_TRACE[$canvasName]: reactivateRawDrawing START - limitRect=$limitRect, rawDrawingOpened=$rawDrawingOpened, touchHelper=${touchHelper.hashCode()}")

@@ -31,7 +31,9 @@ import com.boox.day.editor.utils.createMigratedStrokes
 import com.boox.day.editor.utils.extractStrokesForRow
 import com.boox.day.editor.utils.groupStrokesByRow
 import com.boox.day.editor.utils.tasksTopOffset
+import com.boox.day.tasks.TaskRowSpans
 import com.boox.day.tasks.TaskPagination
+import kotlin.math.abs
 import java.util.Collections
 import java.util.Date
 import java.time.LocalDate
@@ -128,6 +130,11 @@ data class Task(
     // null = the shared default reminder time from settings.
     @androidx.room.ColumnInfo(defaultValue = "NULL")
     val reminderMinuteOfDay: Int? = null,
+
+    // Rows the task takes on its page, from its own row down (v36): handwriting longer than one
+    // line. The rows below it stay empty slots, covered by this task (tasks/TaskRowSpans).
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val rowSpan: Int = 1,
 
     // Timestamps
     val createdAt: Date = Date(),
@@ -413,7 +420,7 @@ interface TaskDao {
     }
 
     /** Use [clearTaskMetadata]. */
-    @Query("UPDATE task SET isCompleted = 0, priority = '', typedText = NULL, convertedText = NULL, recognizedText = NULL, parentTaskId = NULL, dueDate = NULL, dueDay = NULL, reminderMinuteOfDay = NULL, estimatedMinutes = NULL, migrationCount = 0, originalDate = NULL, lastMigratedAt = NULL, templateId = NULL, updatedAt = :updatedAt WHERE id = :taskId")
+    @Query("UPDATE task SET isCompleted = 0, priority = '', typedText = NULL, convertedText = NULL, recognizedText = NULL, parentTaskId = NULL, dueDate = NULL, dueDay = NULL, reminderMinuteOfDay = NULL, estimatedMinutes = NULL, migrationCount = 0, originalDate = NULL, lastMigratedAt = NULL, templateId = NULL, rowSpan = 1, updatedAt = :updatedAt WHERE id = :taskId")
     fun clearTaskMetadataRow(taskId: String, updatedAt: Date = Date())
 
     // ── Task sync links (v30, TaskSync.kt) ──────────────────────────────────────────────────
@@ -690,6 +697,10 @@ interface TaskDao {
     /** Per-task reminder time in minutes after midnight; null = the shared default (v28). */
     @Query("UPDATE task SET reminderMinuteOfDay = :minuteOfDay, updatedAt = :updatedAt WHERE id = :taskId")
     fun setReminderMinuteOfDay(taskId: String, minuteOfDay: Int?, updatedAt: Date = Date())
+
+    /** Rows the task takes on its page (v36, tasks/TaskRowSpans). */
+    @Query("UPDATE task SET rowSpan = :rowSpan, updatedAt = :updatedAt WHERE id = :taskId")
+    fun setRowSpan(taskId: String, rowSpan: Int, updatedAt: Date = Date())
 
     /**
      * Get total estimated minutes for incomplete tasks on a date.
@@ -1026,6 +1037,7 @@ class TaskRepository(internal val context: Context) {
         taskDao.updateRolloverTracking(targetTaskId, source.migrationCount, source.originalDate, source.lastMigratedAt)
         taskDao.setTemplateId(targetTaskId, if (keepTemplateLink) source.templateId else null)
         taskDao.setReminderMinuteOfDay(targetTaskId, source.reminderMinuteOfDay)
+        taskDao.setRowSpan(targetTaskId, source.rowSpan)
         // Due date moves with the task, also to another day (T11), and its reminder follows (T12).
         // A task due on its own day stays due on its day (owner, 31 Oct 2026; task sync sends it)
         val targetDay = if (source.dueDay != null && source.dueDay == source.dayDate) taskDao.getDayDateById(targetTaskId) else null
@@ -2393,7 +2405,7 @@ class TaskRepository(internal val context: Context) {
             if (parentTask == null) {
                 // Orphaned child (parent deleted) - treat as standalone
                 Log.i(TAG, "TASK_GROUP: Task $taskId is orphaned child, treating as standalone")
-                return listOf(task)
+                return withCoveredRows(listOf(task))
             }
             parentId = parentTask.id
             parent = parentTask
@@ -2408,11 +2420,30 @@ class TaskRepository(internal val context: Context) {
 
         // If no children and task is not a child itself, it's standalone
         if (children.isEmpty() && task.parentTaskId == null) {
-            return listOf(task)
+            return withCoveredRows(listOf(task))
         }
 
         // Return parent + children (children already sorted by taskPageIndex, rowIndex)
-        return listOf(parent) + children
+        return withCoveredRows(listOf(parent) + children)
+    }
+
+    /**
+     * [tasks] with, right after each, the rows it covers on its page (tasks/TaskRowSpans): moving or
+     * copying a task takes all its rows, so its ink and height go with it.
+     */
+    private fun withCoveredRows(tasks: List<Task>): List<Task> {
+        if (tasks.none { TaskRowSpans.span(it) > 1 }) return tasks
+        val pages = mutableMapOf<Pair<String, Int>, List<Task>>()
+        return tasks.flatMap { task ->
+            val span = TaskRowSpans.span(task)
+            if (span == 1) return@flatMap listOf(task)
+            val page = pages.getOrPut(task.dayDate to task.taskPageIndex) {
+                taskDao.getTasksForPage(task.dayDate, task.taskPageIndex)
+            }
+            listOf(task) + (task.rowIndex + 1 until task.rowIndex + span).mapNotNull { row ->
+                page.firstOrNull { it.rowIndex == row }
+            }
+        }
     }
 
     /**
@@ -3055,8 +3086,10 @@ class TaskRepository(internal val context: Context) {
             }
         }
 
-        // Combine metadata and stroke-based row usage
+        // Combine metadata and stroke-based row usage; a tall task takes its rows even without ink
         var usedRows = (metadataUsedRows + strokeUsedRows).toMutableSet()
+        targetTasks.filter { it.rowSpan > 1 }.forEach { usedRows.add(it.rowIndex) }
+        usedRows += TaskRowSpans.coveringTasks(targetTasks).keys
 
         // IMPORTANT: If moving within same date, the source slots will be freed
         // Remove source rows from usedRows since they'll become available
@@ -3153,6 +3186,7 @@ class TaskRepository(internal val context: Context) {
             val newParentTask = targetTasks.find { it.rowIndex == startRow }
             if (newParentTask != null) {
                 for (i in 1 until groupSize) {
+                    if (taskGroup[i].parentTaskId == null) continue
                     val childTargetTask = targetTasks.find { it.rowIndex == startRow + i }
                     if (childTargetTask != null) {
                         taskDao.setParentTask(childTargetTask.id, newParentTask.id)
@@ -3441,7 +3475,7 @@ class TaskRepository(internal val context: Context) {
             val parentsToInclude = sourceTasks.filter { task ->
                 task.id in childParentIds && tasksWithDirectContent.none { it.id == task.id }
             }
-            val tasksWithContent = tasksWithDirectContent + parentsToInclude
+            val tasksWithContent = TaskRowSpans.withHeads(tasksWithDirectContent + parentsToInclude, sourceTasks)
 
             if (tasksWithContent.isEmpty()) {
                 return Result.success(0)
@@ -3449,15 +3483,16 @@ class TaskRepository(internal val context: Context) {
 
             // GROUP-AWARE: Organize tasks into groups
             val processedTaskIds = mutableSetOf<String>()
+            val coveredIds = TaskRowSpans.coveredIds(sourceTasks)
             val taskGroups = mutableListOf<TaskGroupInfo>()
 
             for (task in tasksWithContent) {
-                if (task.id in processedTaskIds) continue
+                if (task.id in processedTaskIds || task.id in coveredIds) continue
 
                 val group = getTaskGroup(task.id)
                 // Filter to only include group members that are on this page
                 val groupOnThisPage = group.filter { groupTask ->
-                    tasksWithContent.any { it.id == groupTask.id }
+                    tasksWithContent.any { it.id == groupTask.id } || groupTask.id in coveredIds
                 }
 
                 if (groupOnThisPage.isNotEmpty()) {
@@ -3560,7 +3595,7 @@ class TaskRepository(internal val context: Context) {
 
                         // Clear source task
                         taskDao.clearTaskMetadata(sourceTask.id)
-                        movedCount++
+                        if (sourceTask.id !in coveredIds) movedCount++
                     }
 
                     // Update parentTaskId for children in new location
@@ -3568,6 +3603,7 @@ class TaskRepository(internal val context: Context) {
                         val newParentTask = targetTasks.find { it.rowIndex == startRow }
                         if (newParentTask != null) {
                             for (i in 1 until groupInfo.totalSlots) {
+                                if (allGroupTasks[i].parentTaskId == null) continue
                                 val childTargetTask = targetTasks.find { it.rowIndex == startRow + i }
                                 if (childTargetTask != null) {
                                     taskDao.setParentTask(childTargetTask.id, newParentTask.id)
@@ -3619,16 +3655,18 @@ class TaskRepository(internal val context: Context) {
         tasks: List<Task>,
         pageId: String,
         canvasHeight: Float,
-        strokeRepository: StrokeRepository
+        strokeRepository: StrokeRepository,
+        ignoreStrokeIds: Set<String> = emptySet(),
+        rowCount: Int = TaskPagination.NORMAL_ROWS
     ): Set<Int> {
-        val strokes = PageDataManager.getStrokesInRectangle(
+        val strokes = (PageDataManager.getStrokesInRectangle(
             Rect(0, 0, Int.MAX_VALUE, Int.MAX_VALUE),
             pageId
-        ) ?: strokeRepository.getAllForPage(pageId)
+        ) ?: strokeRepository.getAllForPage(pageId)).filter { it.id !in ignoreStrokeIds }
 
         val usedRows = mutableSetOf<Int>()
-        for (rowIdx in 0 until 10) {
-            val rowBounds = calculateRowBounds(rowIdx, canvasHeight, 10)
+        for (rowIdx in 0 until rowCount) {
+            val rowBounds = calculateRowBounds(rowIdx, canvasHeight, rowCount)
             val hasStrokes = strokes.any { stroke ->
                 val strokeCenterY = (stroke.top + stroke.bottom) / 2
                 strokeCenterY >= rowBounds.topY && strokeCenterY < rowBounds.bottomY
@@ -3644,6 +3682,9 @@ class TaskRepository(internal val context: Context) {
                 usedRows.add(rowIdx)
             }
         }
+        // A tall task takes its rows even where they hold no ink yet
+        tasks.filter { it.rowSpan > 1 }.forEach { usedRows.add(it.rowIndex) }
+        usedRows += TaskRowSpans.coveringTasks(tasks).keys
         return usedRows
     }
 
@@ -3817,20 +3858,21 @@ class TaskRepository(internal val context: Context) {
         val parentsToInclude = sourceTasks.filter { task ->
             task.id in childParentIds && tasksWithDirectContent.none { it.id == task.id }
         }
-        val tasksWithContent = tasksWithDirectContent + parentsToInclude
+        val tasksWithContent = TaskRowSpans.withHeads(tasksWithDirectContent + parentsToInclude, sourceTasks)
 
         if (tasksWithContent.isEmpty()) return Result.success(0)
 
         // GROUP-AWARE: Organize tasks into groups
         val processedTaskIds = mutableSetOf<String>()
+        val coveredIds = TaskRowSpans.coveredIds(sourceTasks)
         val taskGroups = mutableListOf<TaskGroupInfo>()
 
         for (task in tasksWithContent) {
-            if (task.id in processedTaskIds) continue
+            if (task.id in processedTaskIds || task.id in coveredIds) continue
 
             val group = getTaskGroup(task.id)
             val groupOnThisPage = group.filter { groupTask ->
-                tasksWithContent.any { it.id == groupTask.id }
+                tasksWithContent.any { it.id == groupTask.id } || groupTask.id in coveredIds
             }
 
             if (groupOnThisPage.isNotEmpty()) {
@@ -3906,7 +3948,7 @@ class TaskRepository(internal val context: Context) {
 
                 // Clear source
                 taskDao.clearTaskMetadata(sourceTask.id)
-                movedCount++
+                if (sourceTask.id !in coveredIds) movedCount++
             }
 
             // Update parentTaskId for children in new location
@@ -3914,6 +3956,7 @@ class TaskRepository(internal val context: Context) {
                 val newParentTask = targetTasks.find { it.rowIndex == startRow }
                 if (newParentTask != null) {
                     for (i in 1 until groupInfo.totalSlots) {
+                        if (allGroupTasks[i].parentTaskId == null) continue
                         val childTargetTask = targetTasks.find { it.rowIndex == startRow + i }
                         if (childTargetTask != null) {
                             taskDao.setParentTask(childTargetTask.id, newParentTask.id)
@@ -4159,8 +4202,10 @@ class TaskRepository(internal val context: Context) {
             var convertedCount = 0
             var alreadyTypedCount = 0
             val convertedRows = mutableListOf<Int>()
+            val coveredRows = TaskRowSpans.coveringTasks(tasks).keys
 
             for (task in tasks) {
+                if (task.rowIndex in coveredRows) continue
                 // Already has typed or AI-converted text — skip
                 if (!task.typedText.isNullOrBlank() || !task.convertedText.isNullOrBlank()) {
                     alreadyTypedCount++
@@ -4171,7 +4216,9 @@ class TaskRepository(internal val context: Context) {
                 val text = task.recognizedText
                 if (!text.isNullOrBlank()) {
                     taskDao.setTypedText(task.id, text)
-                    convertedRows.add(task.rowIndex)
+                    convertedRows.addAll(TaskRowSpans.rows(task, TaskPagination.NORMAL_ROWS))
+                    // Its ink goes, and typed text is one line
+                    if (task.rowSpan > 1) taskDao.setRowSpan(task.id, 1)
                     convertedCount++
                 }
             }
@@ -4304,7 +4351,7 @@ class TaskRepository(internal val context: Context) {
             val parentsToInclude = sourceTasks.filter { task ->
                 task.id in childParentIds && tasksWithDirectContent.none { it.id == task.id }
             }
-            val tasksWithContent = tasksWithDirectContent + parentsToInclude
+            val tasksWithContent = TaskRowSpans.withHeads(tasksWithDirectContent + parentsToInclude, sourceTasks)
 
             if (tasksWithContent.isEmpty()) {
                 return Result.success(CopyTasksResult(0))
@@ -4312,14 +4359,15 @@ class TaskRepository(internal val context: Context) {
 
             // GROUP-AWARE: Organize tasks into groups
             val processedTaskIds = mutableSetOf<String>()
+            val coveredIds = TaskRowSpans.coveredIds(sourceTasks)
             val taskGroups = mutableListOf<TaskGroupInfo>()
 
             for (task in tasksWithContent) {
-                if (task.id in processedTaskIds) continue
+                if (task.id in processedTaskIds || task.id in coveredIds) continue
 
                 val group = getTaskGroup(task.id)
                 val groupOnThisPage = group.filter { groupTask ->
-                    tasksWithContent.any { it.id == groupTask.id }
+                    tasksWithContent.any { it.id == groupTask.id } || groupTask.id in coveredIds
                 }
 
                 if (groupOnThisPage.isNotEmpty()) {
@@ -4425,6 +4473,7 @@ class TaskRepository(internal val context: Context) {
                         // always moves with the row (search/AI/Convert keep working on moved ink).
                         taskDao.setRecognizedTextById(targetTask.id, sourceTask.recognizedText)
                         taskDao.setReminderMinuteOfDay(targetTask.id, sourceTask.reminderMinuteOfDay)
+                        taskDao.setRowSpan(targetTask.id, sourceTask.rowSpan)
 
                         // SMART DUE DATE COPY: Only preserve if target date <= due date
                         if (sourceTask.dueDay != null) {
@@ -4462,7 +4511,7 @@ class TaskRepository(internal val context: Context) {
                         }
                     }
 
-                    copiedCount++
+                    if (sourceTask.id !in coveredIds) copiedCount++
                 }
 
                 // CRITICAL: Update parentTaskId for children to point to NEW parent ID
@@ -4470,6 +4519,7 @@ class TaskRepository(internal val context: Context) {
                     val newParentTask = targetTasks.find { it.rowIndex == startRow }
                     if (newParentTask != null) {
                         for (i in 1 until groupInfo.totalSlots) {
+                            if (allGroupTasks[i].parentTaskId == null) continue
                             val childTargetTask = targetTasks.find { it.rowIndex == startRow + i }
                             if (childTargetTask != null) {
                                 taskDao.setParentTask(childTargetTask.id, newParentTask.id)
@@ -4620,20 +4670,21 @@ class TaskRepository(internal val context: Context) {
         val parentsToInclude = sourceTasks.filter { task ->
             task.id in childParentIds && tasksWithDirectContent.none { it.id == task.id }
         }
-        val tasksWithContent = tasksWithDirectContent + parentsToInclude
+        val tasksWithContent = TaskRowSpans.withHeads(tasksWithDirectContent + parentsToInclude, sourceTasks)
 
         if (tasksWithContent.isEmpty()) return Result.success(CopyTasksResult(0))
 
         // GROUP-AWARE: Organize tasks into groups
         val processedTaskIds = mutableSetOf<String>()
+        val coveredIds = TaskRowSpans.coveredIds(sourceTasks)
         val taskGroups = mutableListOf<TaskGroupInfo>()
 
         for (task in tasksWithContent) {
-            if (task.id in processedTaskIds) continue
+            if (task.id in processedTaskIds || task.id in coveredIds) continue
 
             val group = getTaskGroup(task.id)
             val groupOnThisPage = group.filter { groupTask ->
-                tasksWithContent.any { it.id == groupTask.id }
+                tasksWithContent.any { it.id == groupTask.id } || groupTask.id in coveredIds
             }
 
             if (groupOnThisPage.isNotEmpty()) {
@@ -4714,6 +4765,7 @@ class TaskRepository(internal val context: Context) {
                     // always moves with the row (search/AI/Convert keep working on moved ink).
                     taskDao.setRecognizedTextById(targetTask.id, sourceTask.recognizedText)
                     taskDao.setReminderMinuteOfDay(targetTask.id, sourceTask.reminderMinuteOfDay)
+                    taskDao.setRowSpan(targetTask.id, sourceTask.rowSpan)
 
                     // SMART DUE DATE COPY: Only preserve if target date <= due date
                     if (sourceTask.dueDay != null) {
@@ -4743,7 +4795,7 @@ class TaskRepository(internal val context: Context) {
                     }
                 }
 
-                copiedCount++
+                if (sourceTask.id !in coveredIds) copiedCount++
             }
 
             // CRITICAL: Update parentTaskId for children to point to NEW parent ID
@@ -4751,6 +4803,7 @@ class TaskRepository(internal val context: Context) {
                 val newParentTask = targetTasks.find { it.rowIndex == startRow }
                 if (newParentTask != null) {
                     for (i in 1 until groupInfo.totalSlots) {
+                        if (allGroupTasks[i].parentTaskId == null) continue
                         val childTargetTask = targetTasks.find { it.rowIndex == startRow + i }
                         if (childTargetTask != null) {
                             taskDao.setParentTask(childTargetTask.id, newParentTask.id)
@@ -4801,11 +4854,12 @@ class TaskRepository(internal val context: Context) {
                 if (group.isEmpty()) listOf(task) else group
             } else {
                 // Single task only (standalone copy, no parent-child relationship at target)
-                listOf(task)
+                withCoveredRows(listOf(task))
             }
 
             val groupSize = tasksToCopy.size
             val isGroup = groupSize > 1
+            val coveredIds = TaskRowSpans.coveredIds(tasksToCopy)
 
             Log.i(TAG, "SINGLE_COPY: Copying ${if (isGroup) "group of $groupSize" else "single task"} from $sourceDate to $targetDate")
 
@@ -4897,6 +4951,7 @@ class TaskRepository(internal val context: Context) {
                     // always moves with the row (search/AI/Convert keep working on moved ink).
                     taskDao.setRecognizedTextById(targetTask.id, sourceTask.recognizedText)
                     taskDao.setReminderMinuteOfDay(targetTask.id, sourceTask.reminderMinuteOfDay)
+                    taskDao.setRowSpan(targetTask.id, sourceTask.rowSpan)
 
                     // SMART DUE DATE COPY: Only preserve if target date <= due date
                     if (sourceTask.dueDay != null) {
@@ -4932,7 +4987,7 @@ class TaskRepository(internal val context: Context) {
                     }
                 }
 
-                copiedCount++
+                if (sourceTask.id !in coveredIds) copiedCount++
             }
 
             // Update parentTaskId for children to point to NEW parent ID
@@ -4940,6 +4995,7 @@ class TaskRepository(internal val context: Context) {
                 val newParentTask = targetTasks.find { it.rowIndex == finalStartRow }
                 if (newParentTask != null) {
                     for (i in 1 until groupSize) {
+                        if (tasksToCopy[i].parentTaskId == null) continue
                         val childTargetTask = targetTasks.find { it.rowIndex == finalStartRow + i }
                         if (childTargetTask != null) {
                             taskDao.setParentTask(childTargetTask.id, newParentTask.id)
@@ -5131,9 +5187,13 @@ class TaskRepository(internal val context: Context) {
     fun taskHasIntentionalStrokes(task: Task, canvasHeight: Float): Boolean {
         // Full screen Tasks (Oct 2026): pages of more rows of the same height (tasks/TaskPagination)
         val rowCount = TaskPagination.rowsPerPage(task.dayDate)
-        val rowBounds = calculateRowBounds(task.rowIndex, TaskPagination.rowsHeight(canvasHeight, rowCount, tasksTopOffset()), rowCount)
-        val strokes = PageDataManager.getStrokesInRectangle(rowBounds.toRect(), task.pageId)
-        return hasIntentionalStrokeContent(strokes, rowBounds)
+        val rowsHeight = TaskPagination.rowsHeight(canvasHeight, rowCount, tasksTopOffset())
+        // A tall task is one task: the ink on the rows it covers is its own, not theirs
+        if (task.rowIndex in TaskRowSpans.coveringTasks(taskDao.getTasksForPage(task.dayDate, task.taskPageIndex))) return false
+        return TaskRowSpans.rows(task, rowCount).any { row ->
+            val rowBounds = calculateRowBounds(row, rowsHeight, rowCount)
+            hasIntentionalStrokeContent(PageDataManager.getStrokesInRectangle(rowBounds.toRect(), task.pageId), rowBounds)
+        }
     }
 
     /**
@@ -5396,7 +5456,8 @@ class TaskRepository(internal val context: Context) {
                 emptyList()
             }
 
-            // Check each row on this page
+            // Check each row on this page; the rows of a tall task are never free
+            val coveredRows = TaskRowSpans.coveringTasks(tasks).keys
             for (task in tasks.sortedBy { it.rowIndex }) {
                 if (emptySlots.size >= requiredCount) break
 
@@ -5425,7 +5486,8 @@ class TaskRepository(internal val context: Context) {
                 )
 
                 // Slot is empty if no content AND not a child task
-                if (!hasTypedText && !hasConvertedText && !hasRecognizedText && !hasMetadata && !hasStrokes && !isChildTask) {
+                val isTall = task.rowSpan > 1 || task.rowIndex in coveredRows
+                if (!hasTypedText && !hasConvertedText && !hasRecognizedText && !hasMetadata && !hasStrokes && !isChildTask && !isTall) {
                     emptySlots.add(EmptySlot(pageIndex, task.rowIndex, task.id, task))
                 }
             }
@@ -5663,14 +5725,12 @@ class TaskRepository(internal val context: Context) {
         val pageTasks = taskDao.getTasksForPage(task.dayDate, task.taskPageIndex).sortedBy { it.rowIndex }
         if (pageTasks.isEmpty() || targetRowIndex !in pageTasks.indices) return null
 
-        val block = if (task.parentTaskId == null) {
-            listOf(task) + pageTasks.filter { it.parentTaskId == task.id }
-        } else {
-            listOf(task)
-        }
+        val block = rowMoveBlock(task, pageTasks)
         val blockIds = block.map { it.id }.toSet()
         val remaining = pageTasks.filterNot { it.id in blockIds }
-        val insertIndex = targetRowIndex.coerceIn(0, remaining.size)
+        // Between whole tasks only: a tall task is never split
+        val wanted = targetRowIndex.coerceIn(0, remaining.size)
+        val insertIndex = unitBoundaries(remaining).minBy { abs(it - wanted) }
         val newOrder = remaining.take(insertIndex) + block + remaining.drop(insertIndex)
         if (newOrder.size != pageTasks.size) return null
 
@@ -5702,12 +5762,24 @@ class TaskRepository(internal val context: Context) {
     ): Task? {
         val task = taskDao.getById(taskId) ?: return null
         val pageTasks = taskDao.getTasksForPage(task.dayDate, task.taskPageIndex).sortedBy { it.rowIndex }
-        val currentIdx = pageTasks.indexOfFirst { it.id == task.id }
-        if (currentIdx < 0) return null
-        val targetIdx = (currentIdx + if (delta < 0) -1 else 1).coerceIn(0, pageTasks.lastIndex)
-        if (targetIdx == currentIdx) return null
-        return moveTaskToRowOnPage(taskId, targetIdx, canvasHeight)
+        if (pageTasks.none { it.id == task.id }) return null
+        // One position = past one whole neighbouring task, however many rows it takes
+        val blockIds = rowMoveBlock(task, pageTasks).map { it.id }.toSet()
+        val remaining = pageTasks.filterNot { it.id in blockIds }
+        val boundaries = unitBoundaries(remaining)
+        val current = boundaries.indexOf(remaining.count { it.rowIndex < task.rowIndex })
+        if (current < 0) return null
+        val target = boundaries.getOrNull(current + if (delta < 0) -1 else 1) ?: return null
+        return moveTaskToRowOnPage(taskId, target, canvasHeight)
     }
+
+    /** The rows a row move takes: the task (with its subtasks on the page, for a parent) and the rows they cover. */
+    private fun rowMoveBlock(task: Task, pageTasks: List<Task>): List<Task> =
+        withCoveredRows(if (task.parentTaskId == null) listOf(task) + pageTasks.filter { it.parentTaskId == task.id } else listOf(task))
+
+    /** Positions in [slots] (row order) between whole tasks, from 0 to slots.size. */
+    private fun unitBoundaries(slots: List<Task>): List<Int> =
+        TaskRowSpans.units(slots).runningFold(0) { position, unit -> position + unit.size }
 
     /**
      * Insert a subtask directly underneath [parentTaskId] (and its existing subtasks on the page),
@@ -5724,7 +5796,11 @@ class TaskRepository(internal val context: Context) {
         if (pageTasks.isEmpty()) return null
 
         val existingChildren = pageTasks.filter { it.parentTaskId == rootParentId }
-        val lastGroupRow = existingChildren.maxOfOrNull { it.rowIndex } ?: parent.rowIndex
+        val groupHead = pageTasks.firstOrNull { it.id == rootParentId } ?: parent
+        val lastGroupRow = (existingChildren + groupHead).maxOf { it.rowIndex + TaskRowSpans.span(it) - 1 }
+            .coerceAtMost(pageTasks.lastIndex)
+        val coveredRows = TaskRowSpans.coveringTasks(pageTasks).keys
+        fun isFreeSlot(slot: Task) = !taskHasRealContent(slot, canvasHeight) && slot.rowSpan <= 1 && slot.rowIndex !in coveredRows
         val insertIdx = (lastGroupRow + 1).coerceAtMost(pageTasks.lastIndex)
 
         var targetSlotId: String? = null
@@ -5732,12 +5808,10 @@ class TaskRepository(internal val context: Context) {
 
         if (lastGroupRow < pageTasks.lastIndex) {
             val slotAtInsert = pageTasks[insertIdx]
-            if (!taskHasRealContent(slotAtInsert, canvasHeight)) {
+            if (isFreeSlot(slotAtInsert)) {
                 targetSlotId = slotAtInsert.id
             } else {
-                val emptyBelowIdx = (insertIdx..pageTasks.lastIndex).firstOrNull { idx ->
-                    !taskHasRealContent(pageTasks[idx], canvasHeight)
-                }
+                val emptyBelowIdx = (insertIdx..pageTasks.lastIndex).firstOrNull { idx -> isFreeSlot(pageTasks[idx]) }
                 if (emptyBelowIdx != null) {
                     val emptyTask = pageTasks[emptyBelowIdx]
                     val newOrder = pageTasks.toMutableList().apply {
@@ -5764,7 +5838,9 @@ class TaskRepository(internal val context: Context) {
         if (targetSlotId == null) {
             val nextPageIndex = parent.taskPageIndex + 1
             val (nextPageTasks, _) = getOrCreateTasksForPage(parent.dayDate, nextPageIndex)
-            val emptyOnNext = nextPageTasks.sortedBy { it.rowIndex }.firstOrNull { !taskHasRealContent(it, canvasHeight) }
+            val coveredOnNext = TaskRowSpans.coveringTasks(nextPageTasks).keys
+            val emptyOnNext = nextPageTasks.sortedBy { it.rowIndex }
+                .firstOrNull { !taskHasRealContent(it, canvasHeight) && it.rowSpan <= 1 && it.rowIndex !in coveredOnNext }
                 ?: nextPageTasks.firstOrNull()
             targetSlotId = emptyOnNext?.id
             targetPageIndex = nextPageIndex
@@ -5807,8 +5883,9 @@ class TaskRepository(internal val context: Context) {
                 Rect(0, 0, Int.MAX_VALUE, Int.MAX_VALUE),
                 task.pageId
             ) ?: strokeRepository.getAllForPage(task.pageId)
-            val rowBounds = calculateRowBounds(task.rowIndex, effectiveHeight, rowsPerPage)
-            val rowStrokes = extractStrokesForRow(allStrokes, rowBounds, effectiveHeight, rowCount = rowsPerPage)
+            val rowStrokes = TaskRowSpans.rows(task, rowsPerPage).flatMap { row ->
+                extractStrokesForRow(allStrokes, calculateRowBounds(row, effectiveHeight, rowsPerPage), effectiveHeight, rowCount = rowsPerPage)
+            }.distinctBy { it.id }
             if (rowStrokes.isNotEmpty()) {
                 val minX = com.boox.day.ui.convertDpToPixel(com.boox.day.editor.ui.TASKS_CONTROL_COLUMN_WIDTH, context)
                 val shifted = rowStrokes.map { s ->
@@ -5826,6 +5903,100 @@ class TaskRepository(internal val context: Context) {
         invalidateTaskCache(task.dayDate)
         _taskChanged.tryEmit(task.dayDate)
         return taskDao.getById(taskId)
+    }
+
+    /**
+     * Makes [taskId] take [requested] rows of its page (tasks/TaskRowSpans), from one down to the
+     * page's last row. Growing pushes what is below down: empty rows further down move up under the
+     * task, and when there aren't enough, the page's last tasks go to the top of the next page (not
+     * on full screen Tasks pages: there it only takes the page's empty rows).
+     * Shrinking gives back only rows without ink. [ownStrokeIds]: ink that is already the task's
+     * (the line that made it grow), so a row holding only that counts as empty. Returns the task,
+     * or null when nothing changed.
+     */
+    fun setTaskRowSpan(taskId: String, requested: Int, canvasHeight: Float, ownStrokeIds: Set<String> = emptySet()): Task? {
+        val task = taskDao.getById(taskId) ?: return null
+        if (canvasHeight <= 0f) return null
+        val rowCount = TaskPagination.rowsPerPage(task.dayDate)
+        val rowsHeight = TaskPagination.rowsHeight(canvasHeight, rowCount, tasksTopOffset())
+        val current = TaskRowSpans.span(task)
+        val target = requested.coerceIn(1, rowCount - task.rowIndex)
+        if (target == current) return null
+        if (target < current) {
+            val strokes = PageDataManager.getStrokesInRectangle(Rect(0, 0, Int.MAX_VALUE, Int.MAX_VALUE), task.pageId)
+                ?: StrokeRepository(context).getAllForPage(task.pageId)
+            val freedHaveInk = (task.rowIndex + target until task.rowIndex + current).any { row ->
+                extractStrokesForRow(strokes, calculateRowBounds(row, rowsHeight, rowCount), rowsHeight, rowCount = rowCount).isNotEmpty()
+            }
+            if (freedHaveInk) return null
+        } else if (!makeRoomBelow(task, current, target - current, canvasHeight, ownStrokeIds)) {
+            return null
+        }
+        taskDao.setRowSpan(task.id, target)
+        invalidateTaskCache(task.dayDate)
+        _taskChanged.tryEmit(task.dayDate)
+        TasksCanvasRefresh.request()
+        return taskDao.getById(task.id)
+    }
+
+    /** Frees [needed] rows right below the [span] rows of [task] (see [setTaskRowSpan]). */
+    private fun makeRoomBelow(task: Task, span: Int, needed: Int, canvasHeight: Float, ownStrokeIds: Set<String>): Boolean {
+        val firstRow = task.rowIndex + span
+        val strokeRepository = StrokeRepository(context)
+        val reflowed = TaskPagination.isReflowed(task.dayDate)
+        val rowCount = TaskPagination.rowsPerPage(task.dayDate)
+        val rowsHeight = TaskPagination.rowsHeight(canvasHeight, rowCount, tasksTopOffset())
+        fun pageTasks() = taskDao.getTasksForPage(task.dayDate, task.taskPageIndex).sortedBy { it.rowIndex }
+        fun freeUnits(pageTasks: List<Task>): List<List<Task>> {
+            val used = calculateUsedRowsForPage(pageTasks, task.pageId, rowsHeight, strokeRepository, ownStrokeIds, rowCount)
+            return TaskRowSpans.units(pageTasks.filter { it.rowIndex >= firstRow })
+                .filter { it.size == 1 && it[0].rowIndex !in used }
+        }
+
+        var page = pageTasks()
+        var free = freeUnits(page)
+        if (free.size < needed) {
+            if (reflowed) return false
+            var missing = needed - free.size
+            val freeIds = free.map { it[0].id }.toSet()
+            val spilled = mutableSetOf<String>()
+            val heads = mutableListOf<Task>()
+            for (unit in TaskRowSpans.units(page.filter { it.rowIndex >= firstRow }).asReversed()) {
+                if (missing <= 0) break
+                if (unit[0].id in freeIds || unit[0].id in spilled) continue
+                val group = getTaskGroup(unit[0].id)
+                if (group.any { it.id == task.id }) return false
+                group.forEach { spilled += it.id }
+                heads += unit[0]
+                missing -= group.count { member -> member.rowIndex >= firstRow && page.any { it.id == member.id } }
+            }
+            if (missing > 0) return false
+            for (head in heads) {
+                val fresh = taskDao.getById(head.id) ?: return false
+                val result = moveTaskWithStrokes(fresh, task.dayDate, task.taskPageIndex + 1, canvasHeight, context)
+                if (!result.success) return false
+                result.movedTaskId?.let { moveTaskToRowOnPage(it, 0, canvasHeight) }
+            }
+            page = pageTasks()
+            free = freeUnits(page)
+            if (free.size < needed) return false
+        }
+
+        val below = page.filter { it.rowIndex >= firstRow }
+        val pulledUp = free.take(needed).map { it[0] }
+        val pulledIds = pulledUp.map { it.id }.toSet()
+        val newOrder = pulledUp + below.filterNot { it.id in pulledIds }
+        val items = below.indices
+            .filter { i -> newOrder[i].id != below[i].id }
+            .map { i ->
+                TaskReorderItem(
+                    sourceTask = newOrder[i],
+                    targetPageIndex = task.taskPageIndex,
+                    targetRowIndex = below[i].rowIndex,
+                    targetTaskId = below[i].id
+                )
+            }
+        return items.isEmpty() || reorderTasksWithStrokes(task.dayDate, items, canvasHeight)
     }
 
     /**
@@ -5991,6 +6162,7 @@ class TaskRepository(internal val context: Context) {
             StrokeRepository(context).getAllForPage(pageId)
         }
 
+        val coveredRows = TaskRowSpans.coveringTasks(tasks).keys
         for (i in 0..9) {
             val task = tasks.getOrNull(i) ?: return i
 
@@ -6005,8 +6177,9 @@ class TaskRepository(internal val context: Context) {
             // Check parent-child relationship (child tasks are NOT empty)
             val isChildTask = task.parentTaskId != null
 
-            if (hasTypedText || hasConvertedText || hasRecognizedText || hasMetadata || isChildTask) {
-                Log.d(TAG, "SLOT_CHECK: row=$i OCCUPIED (text/metadata/child)")
+            val isTall = task.rowSpan > 1 || task.rowIndex in coveredRows
+            if (hasTypedText || hasConvertedText || hasRecognizedText || hasMetadata || isChildTask || isTall) {
+                Log.d(TAG, "SLOT_CHECK: row=$i OCCUPIED (text/metadata/child/tall task)")
                 continue
             }
 

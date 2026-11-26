@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 fun TaskRowHighlight(
     rowIndex: Int,
     rowCount: Int = 10,
+    rowsTaken: Int = 1,
     modifier: Modifier = Modifier
 ) {
     if (rowIndex < 0 || rowIndex >= rowCount) return
@@ -42,7 +43,7 @@ fun TaskRowHighlight(
 
                 // Calculate the bounds of the highlighted row
                 val rowTop = topOffsetPx + rowIndex * rowHeight
-                val rowBottom = topOffsetPx + (rowIndex + 1) * rowHeight
+                val rowBottom = topOffsetPx + minOf(rowCount, rowIndex + rowsTaken) * rowHeight
 
                 // Padding inside the row for visual clarity
                 val padding = 4.dp.toPx()
@@ -53,7 +54,7 @@ fun TaskRowHighlight(
                     topLeft = Offset(padding, rowTop + padding),
                     size = Size(
                         width = size.width - (padding * 2),
-                        height = rowHeight - (padding * 2)
+                        height = rowBottom - rowTop - (padding * 2)
                     ),
                     style = Stroke(
                         width = 2.dp.toPx(),
