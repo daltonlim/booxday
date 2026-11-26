@@ -978,8 +978,9 @@ fun MainScreen(
         LaunchedEffect(com.boox.day.ui.FullScreenState.isOn) {
             if (com.boox.day.ui.FullScreenState.isOn) showCompactMonthPopup = false
         }
-        // ...the view chosen last time (week, month or hidden) comes back when the app opens
-        if (LayoutProfiles.isPocketScreen) PocketCalendarViewMemory(showCompactMonthPopup) { showCompactMonthPopup = true }
+        // ...the view chosen last time (week, month or hidden) comes back when the app opens, and the
+        // toolbar menu switches it
+        if (LayoutProfiles.isPocketScreen) PocketCalendarViewMemory(showCompactMonthPopup) { showCompactMonthPopup = it }
         // ...and the shown month follows the strip when a week step crosses into another month
         LaunchedEffect(compactWeekAnchor) {
             if (compactWeekAnchor.year != currentYear || compactWeekAnchor.monthValue - 1 != currentMonth) {
@@ -2435,16 +2436,18 @@ fun MainScreen(
                         accountsToReconnect = multiAccountUiState.allAccounts.count { it.needsReauth }
                     ),
                     compact = isCompactLayout,
-                    onMonthTitleClick = { showCompactMonthPopup = !showCompactMonthPopup || !LayoutProfiles.isPocketScreen },
-                    onCompactPopupVisibleChange = { compactHeaderPopupVisible = it },
-                    onPocketCalendarCycle = {
-                        if (showCompactMonthPopup) {
-                            showCompactMonthPopup = false
-                            com.boox.day.ui.FullScreenState.expand()
+                    // Pocket screens: the title cycles week → month → hidden; the full screen date line
+                    // brings the week back
+                    onMonthTitleClick = {
+                        if (!LayoutProfiles.isPocketScreen) {
+                            showCompactMonthPopup = true
+                        } else if (showCompactMonthPopup) {
+                            com.boox.day.ui.PocketCalendar.select(AppSettings.PocketCalendarView.Hidden)
                         } else {
                             showCompactMonthPopup = true
                         }
-                    }
+                    },
+                    onCompactPopupVisibleChange = { compactHeaderPopupVisible = it }
                 )
 
                 if (isCompactLayout) Column(
@@ -2856,13 +2859,11 @@ fun MainScreen(
                     },
                     // Tasks bulk actions - consolidated with scope selection in dialog
                     onTaskMoveTasks = {
-                        // Full screen (Oct 2026): this tool runs in the normal view (ui/FullScreenState)
                         com.boox.day.ui.FullScreenState.exitThen {
                             activeTaskOperation = com.boox.day.editor.ui.TaskOperationType.MOVE
                         }
                     },
                     onTaskCopyTasks = {
-                        // Full screen (Oct 2026): this tool runs in the normal view (ui/FullScreenState)
                         com.boox.day.ui.FullScreenState.exitThen {
                             activeTaskOperation = com.boox.day.editor.ui.TaskOperationType.COPY
                         }
@@ -4094,6 +4095,7 @@ fun MainScreen(
             // BUG FIX: Capture values immediately to avoid race condition
             val capturedPageIndex = currentTaskPageIndex
             val capturedDate = selectedDate
+            val tasksCanvasHeightPx = GlobalAppSettings.tasksCanvasHeight.takeIf { it > 0f } ?: actualCanvasHeight
 
             com.boox.day.editor.ui.TaskOperationDialog(
                 operationType = operation,
@@ -4110,13 +4112,13 @@ fun MainScreen(
                                             sourceDate = capturedDate,
                                             sourcePageIndex = capturedPageIndex,
                                             targetDate = targetDate!!,
-                                            canvasHeight = actualCanvasHeight
+                                            canvasHeight = tasksCanvasHeightPx
                                         )
                                     com.boox.day.editor.ui.TaskOperationScope.ALL_PAGES ->
                                         appRepository.taskRepository.moveAllTasksForDate(
                                             sourceDate = capturedDate,
                                             targetDate = targetDate!!,
-                                            canvasHeight = actualCanvasHeight
+                                            canvasHeight = tasksCanvasHeightPx
                                         )
                                 }
                                 withContext(Dispatchers.Main) {
@@ -4149,13 +4151,13 @@ fun MainScreen(
                                             sourceDate = capturedDate,
                                             sourcePageIndex = capturedPageIndex,
                                             targetDate = targetDate!!,
-                                            canvasHeight = actualCanvasHeight
+                                            canvasHeight = tasksCanvasHeightPx
                                         )
                                     com.boox.day.editor.ui.TaskOperationScope.ALL_PAGES ->
                                         appRepository.taskRepository.copyAllTasksForDate(
                                             sourceDate = capturedDate,
                                             targetDate = targetDate!!,
-                                            canvasHeight = actualCanvasHeight
+                                            canvasHeight = tasksCanvasHeightPx
                                         )
                                 }
                                 withContext(Dispatchers.Main) {
@@ -7353,7 +7355,7 @@ private fun PersistentCanvasHost(
                             }
                         },
                         onDismiss = { taskCard = null },
-                        moveLabel = if (cardTask.parentTaskId != null) "Copy" else "Move",
+                        moveLabel = if (cardTask.parentTaskId != null) "Copy" else "Move / Copy",
                         // Task sync (owner decisions 47, 57): moves at once in Google, then the card shows where it is
                         onListChange = card.list?.let { list ->
                             { listId: String ->

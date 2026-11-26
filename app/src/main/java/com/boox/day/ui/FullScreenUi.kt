@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.ViewWeek
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -138,13 +139,45 @@ fun FullScreenEffects(tabManager: EditorTabManager, onEnter: () -> Unit) {
 }
 
 /**
+ * Pocket screens (Palma, Nov 2026): the calendar view shown, chosen in the toolbar menu. Hidden is
+ * full screen; the month opens over the page.
+ */
+object PocketCalendar {
+    var view by mutableStateOf(PocketCalendarView.Week)
+        private set
+
+    private var setMonthShown: ((Boolean) -> Unit)? = null
+
+    fun select(target: PocketCalendarView) {
+        val setMonth = setMonthShown ?: return
+        when (target) {
+            PocketCalendarView.Week -> {
+                setMonth(false)
+                FullScreenState.collapse()
+            }
+            PocketCalendarView.Month -> FullScreenState.collapse { setMonth(true) }
+            PocketCalendarView.Hidden -> {
+                setMonth(false)
+                FullScreenState.expand()
+            }
+        }
+    }
+
+    internal fun attach(view: PocketCalendarView, setMonthShown: ((Boolean) -> Unit)?) {
+        this.view = view
+        this.setMonthShown = setMonthShown
+    }
+}
+
+/**
  * Pocket screens (Palma, Nov 2026): reopens the calendar view last chosen (week, month or hidden, i.e.
  * full screen) and saves every change. Nothing is saved until the start view is back, so the week
  * shown while the page settles never overwrites it.
  */
 @Composable
-fun PocketCalendarViewMemory(monthShown: Boolean, showMonth: () -> Unit) {
+fun PocketCalendarViewMemory(monthShown: Boolean, setMonthShown: (Boolean) -> Unit) {
     val currentMonthShown by rememberUpdatedState(monthShown)
+    val currentSetMonthShown by rememberUpdatedState(setMonthShown)
     val context = LocalContext.current
     var restored by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -153,7 +186,7 @@ fun PocketCalendarViewMemory(monthShown: Boolean, showMonth: () -> Unit) {
         when (settings.pocketCalendarView) {
             PocketCalendarView.Month -> if (!settings.openInFullScreen) {
                 DrawCanvas.surfaceSize.first { it != null }
-                showMonth()
+                currentSetMonthShown(true)
                 withTimeoutOrNull(2_000L) { snapshotFlow { currentMonthShown }.first { it } }
             }
             PocketCalendarView.Hidden -> if (!settings.openInFullScreen) {
@@ -174,6 +207,8 @@ fun PocketCalendarViewMemory(monthShown: Boolean, showMonth: () -> Unit) {
         monthShown -> PocketCalendarView.Month
         else -> PocketCalendarView.Week
     }
+    SideEffect { PocketCalendar.attach(view) { currentSetMonthShown(it) } }
+    DisposableEffect(Unit) { onDispose { PocketCalendar.attach(PocketCalendarView.Week, null) } }
     LaunchedEffect(view, restored) {
         if (!restored || view == GlobalAppSettings.current.pocketCalendarView) return@LaunchedEffect
         KvProxy(context).setAppSettings(GlobalAppSettings.current.copy(pocketCalendarView = view))

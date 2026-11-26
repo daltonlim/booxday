@@ -388,8 +388,9 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         // Page images still waiting for the pen to rest: save them before the app can be killed
         PageDataManager.flushAllPendingPersists()
-        // The tablet is often put to sleep right after: bring the sleep-screen agenda up to date
+        // The tablet is often put to sleep right after: bring the sleep-screen agenda and auto-saved images up to date
         com.boox.day.sleepscreen.SleepAgenda.onAppBackground(this)
+        com.boox.day.autoimage.AutoImages.onAppBackground(this)
     }
 
     override fun onPause() {

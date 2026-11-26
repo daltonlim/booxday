@@ -11,11 +11,18 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CalendarViewMonth
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewWeek
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.boox.day.data.datastore.AppSettings.PocketCalendarView
+import com.boox.day.ui.PocketCalendar
 import com.boox.day.ui.theme.LayoutProfiles
 import android.Manifest
 import android.content.ClipboardManager
@@ -1867,6 +1874,8 @@ fun SharedToolbar(
                                         activeTower.deleteCurrentDayPage()
                                     }
                                 },
+                                onMoveTasks = { onTaskMoveTasks?.invoke() },
+                                onCopyTasks = { onTaskCopyTasks?.invoke() },
                                 onScreenRefresh = onScreenRefresh,
                                 onClose = closeToolbarMenu
                             )
@@ -2488,9 +2497,35 @@ private fun toolbarMenuTools(
             }
         ))
     }
+    // Pocket screens (Palma, Nov 2026): the calendar view, where hidden is full screen
+    if (LayoutProfiles.isPocketScreen) {
+        val view = PocketCalendar.view
+        fun viewTool(label: String, icon: ImageVector, target: PocketCalendarView) = ToolbarMenuTool(
+            label = label,
+            icon = { tint -> Icon(icon, contentDescription = null, modifier = Modifier.fillMaxSize(), tint = tint) },
+            selected = view == target,
+            onClick = { PocketCalendar.select(target) }
+        )
+        add(ToolbarMenuTool(
+            label = "Calendar view",
+            icon = { tint ->
+                Icon(Icons.Filled.CalendarMonth, contentDescription = null, modifier = Modifier.fillMaxSize(), tint = tint)
+            },
+            page = { closeMenu ->
+                ToolMenuRows(
+                    tools = listOf(
+                        viewTool("Week", Icons.Filled.ViewWeek, PocketCalendarView.Week),
+                        viewTool("Month", Icons.Filled.CalendarViewMonth, PocketCalendarView.Month),
+                        viewTool("Hidden", Icons.Filled.VisibilityOff, PocketCalendarView.Hidden)
+                    ),
+                    onClose = closeMenu
+                )
+            }
+        ))
+    }
     // Full screen (Oct 2026): here when the compact bar has no room for its button (Go 6), and on the
     // regular bar's Tasks tab when Task AI took its place (Go 10.3)
-    if (if (isCompactToolbar) !compactFit.fullScreen else BarTool.FullScreen in barOverflow) {
+    else if (if (isCompactToolbar) !compactFit.fullScreen else BarTool.FullScreen in barOverflow) {
         val isOn = FullScreenState.isOn
         add(ToolbarMenuTool(
             label = when {

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.boox.day.ui.theme.EInkTheme
+import java.time.LocalDate
 
 /**
  * Type of bulk task operation.
@@ -78,8 +80,22 @@ fun TaskOperationDialog(
     // State for scope selection - default to CURRENT_PAGE
     var selectedScope by remember { mutableStateOf(TaskOperationScope.CURRENT_PAGE) }
 
+    val today = remember { LocalDate.now() }
+    val todayStr = remember(today) { today.toString() }
+    val rawNextDayStr = remember(currentDate) {
+        runCatching { LocalDate.parse(currentDate).plusDays(1).toString() }.getOrDefault(today.plusDays(1).toString())
+    }
+    val secondQuickDateStr = if (rawNextDayStr == todayStr) today.plusDays(1).toString() else rawNextDayStr
+    val secondQuickLabel = if (currentDate == todayStr || rawNextDayStr == todayStr) "Tomorrow" else "Next Day"
+
     // State for date selection (Move/Copy only)
-    var selectedDate by remember { mutableStateOf<String?>(null) }
+    var selectedDate by remember(currentDate, operationType) {
+        mutableStateOf<String?>(
+            if (operationType == TaskOperationType.DELETE) null
+            else if (currentDate != todayStr) todayStr
+            else secondQuickDateStr
+        )
+    }
 
     // Dialog title based on operation type
     val title = when (operationType) {
@@ -103,10 +119,8 @@ fun TaskOperationDialog(
         TaskOperationType.DELETE -> true
     }
 
-    // Position 35 pixels higher to avoid being too low on screen
     Popup(
         alignment = Alignment.Center,
-        offset = IntOffset(0, -35),
         onDismissRequest = onDismiss,
         properties = PopupProperties(
             focusable = true,
@@ -116,114 +130,145 @@ fun TaskOperationDialog(
     ) {
         Box(
             modifier = Modifier
-                .width(theme.dialogWidth)
-                .background(theme.dialogBackground, RoundedCornerShape(theme.dialogCornerRadius))
-                .border(theme.dialogBorderWidth, theme.dialogBorderColor, RoundedCornerShape(theme.dialogCornerRadius))
+                .fillMaxSize()
+                .noRippleClickable { onDismiss() },
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier.padding(theme.dialogPadding)
+            Box(
+                modifier = Modifier
+                    .width(theme.dialogWidth)
+                    .background(theme.dialogBackground, RoundedCornerShape(theme.dialogCornerRadius))
+                    .border(theme.dialogBorderWidth, theme.dialogBorderColor, RoundedCornerShape(theme.dialogCornerRadius))
+                    .noRippleClickable { }
             ) {
-                // Title
-                Text(
-                    text = title,
-                    fontSize = theme.titleFontSize,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center,
-                    color = theme.titleColor
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Scope toggle section
-                Text(
-                    text = "Scope:",
-                    fontSize = EInkTheme.Typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = EInkTheme.Colors.darkGray
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Scope toggle buttons
-                ScopeToggle(
-                    selectedScope = selectedScope,
-                    onScopeChange = { selectedScope = it }
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Content based on operation type
-                when (operationType) {
-                    TaskOperationType.MOVE, TaskOperationType.COPY -> {
-                        // Date picker for Move/Copy
-                        TaskDatePickerContent(
-                            currentDate = currentDate,
-                            selectedDate = selectedDate,
-                            onDateSelected = { selectedDate = it }
-                        )
-                    }
-                    TaskOperationType.DELETE -> {
-                        // Confirmation message for Delete
-                        DeleteConfirmationContent(
-                            currentDate = currentDate,
-                            currentPageIndex = currentPageIndex,
-                            scope = selectedScope
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(theme.gridToButtonsSpacing))
-
-                // Action buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.padding(theme.dialogPadding)
                 ) {
-                    // Cancel button
-                    Box(
-                        modifier = Modifier
-                            .height(EInkTheme.Button.height)
-                            .background(EInkTheme.Button.background, RoundedCornerShape(theme.buttonCornerRadius))
-                            .border(EInkTheme.Divider.thickness, EInkTheme.Button.borderColor, RoundedCornerShape(theme.buttonCornerRadius))
-                            .noRippleClickable { onDismiss() }
-                            .padding(horizontal = theme.buttonHorizontalPadding),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "Cancel",
-                            color = EInkTheme.Button.textColor,
-                            fontSize = EInkTheme.Typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
+                    // Title
+                    Text(
+                        text = title,
+                        fontSize = theme.titleFontSize,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center,
+                        color = theme.titleColor
+                    )
 
-                    Spacer(modifier = Modifier.width(theme.buttonRowSpacing))
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                    // Action button
-                    val buttonBackground = when {
-                        !canConfirm -> EInkTheme.Colors.gray
-                        operationType == TaskOperationType.DELETE -> Color.Red
-                        else -> EInkTheme.Button.primaryBackground
-                    }
+                    // Scope toggle section
+                    Text(
+                        text = "Scope:",
+                        fontSize = EInkTheme.Typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = EInkTheme.Colors.darkGray
+                    )
 
-                    Box(
-                        modifier = Modifier
-                            .height(EInkTheme.Button.height)
-                            .background(buttonBackground, RoundedCornerShape(theme.buttonCornerRadius))
-                            .noRippleClickable(enabled = canConfirm) {
-                                onConfirm(selectedScope, selectedDate)
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Scope toggle buttons
+                    ScopeToggle(
+                        selectedScope = selectedScope,
+                        onScopeChange = { selectedScope = it }
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Content based on operation type
+                    when (operationType) {
+                        TaskOperationType.MOVE, TaskOperationType.COPY -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val todayEnabled = currentDate != todayStr
+                                QuickDateChoiceButton(
+                                    label = "Today",
+                                    selected = selectedDate == todayStr && todayEnabled,
+                                    enabled = todayEnabled,
+                                    onClick = { selectedDate = todayStr },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                QuickDateChoiceButton(
+                                    label = secondQuickLabel,
+                                    selected = selectedDate == secondQuickDateStr,
+                                    enabled = true,
+                                    onClick = { selectedDate = secondQuickDateStr },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
-                            .padding(horizontal = theme.buttonHorizontalPadding),
-                        contentAlignment = Alignment.Center
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // Date picker for Move/Copy
+                            TaskDatePickerContent(
+                                currentDate = currentDate,
+                                selectedDate = selectedDate,
+                                onDateSelected = { selectedDate = it }
+                            )
+                        }
+                        TaskOperationType.DELETE -> {
+                            // Confirmation message for Delete
+                            DeleteConfirmationContent(
+                                currentDate = currentDate,
+                                currentPageIndex = currentPageIndex,
+                                scope = selectedScope
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(theme.gridToButtonsSpacing))
+
+                    // Action buttons
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            actionButtonLabel,
-                            color = if (canConfirm) EInkTheme.Button.primaryTextColor else EInkTheme.Colors.darkGray,
-                            fontSize = EInkTheme.Typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
+                        // Cancel button
+                        Box(
+                            modifier = Modifier
+                                .height(EInkTheme.Button.height)
+                                .background(EInkTheme.Button.background, RoundedCornerShape(theme.buttonCornerRadius))
+                                .border(EInkTheme.Divider.thickness, EInkTheme.Button.borderColor, RoundedCornerShape(theme.buttonCornerRadius))
+                                .noRippleClickable { onDismiss() }
+                                .padding(horizontal = theme.buttonHorizontalPadding),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Cancel",
+                                color = EInkTheme.Button.textColor,
+                                fontSize = EInkTheme.Typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(theme.buttonRowSpacing))
+
+                        // Action button
+                        val buttonBackground = when {
+                            !canConfirm -> EInkTheme.Colors.gray
+                            operationType == TaskOperationType.DELETE -> Color.Red
+                            else -> EInkTheme.Button.primaryBackground
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .height(EInkTheme.Button.height)
+                                .background(buttonBackground, RoundedCornerShape(theme.buttonCornerRadius))
+                                .noRippleClickable(enabled = canConfirm) {
+                                    onConfirm(selectedScope, selectedDate)
+                                }
+                                .padding(horizontal = theme.buttonHorizontalPadding),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                actionButtonLabel,
+                                color = if (canConfirm) EInkTheme.Button.primaryTextColor else EInkTheme.Colors.darkGray,
+                                fontSize = EInkTheme.Typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }

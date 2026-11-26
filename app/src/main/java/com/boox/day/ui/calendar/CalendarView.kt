@@ -239,9 +239,7 @@ fun MonthHeaderWithToolbar(
     // header buttons move into a ⋮ popup. Regular layout is unchanged when false.
     compact: Boolean = false,
     onMonthTitleClick: () -> Unit = {},
-    onCompactPopupVisibleChange: (Boolean) -> Unit = {},
-    // Pocket screens (Nov 2026): a tap on today cycles week → month → hidden (CompactCalendar.kt)
-    onPocketCalendarCycle: () -> Unit = {}
+    onCompactPopupVisibleChange: (Boolean) -> Unit = {}
 ) {
     var isSettingsMenuOpen by remember { mutableStateOf(false) }
     var isMonthDropdownOpen by remember { mutableStateOf(false) }
@@ -763,13 +761,13 @@ fun MonthHeaderWithToolbar(
             if (pocket) {
                 PocketMonthArrows(onPreviousMonth = onPreviousMonth, onNextMonth = onNextMonth)
                 Spacer(modifier = Modifier.width(iconGap))
-                // Today: a tap cycles the calendar (week, month, hidden), a long press goes to today
+                // Today; the calendar view (week, month, hidden) is chosen in the toolbar menu
                 val buttonSize = EInkTheme.Global.touchTarget * LocalHeaderIconScale.current
                 Box(
                     modifier = Modifier
                         .size(buttonSize)
-                        .semantics { contentDescription = "Calendar view; hold for today" }
-                        .noRippleClickable(onLongClick = onTodayClick, onClick = onPocketCalendarCycle),
+                        .semantics { contentDescription = "Today" }
+                        .noRippleClickable(onClick = onTodayClick),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(

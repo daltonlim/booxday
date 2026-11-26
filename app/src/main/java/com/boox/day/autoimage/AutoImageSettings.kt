@@ -15,15 +15,15 @@ data class AutoImageSettings(
     val tasksStyle: TasksImageStyle = TasksImageStyle.HANDWRITING,
     /** Typed list only: today's events above the tasks. */
     val listShowsEvents: Boolean = false,
-    /** How long the pen rests before ink is saved; other changes are saved after a few seconds. */
-    val inkDelaySeconds: Int = 30,
+    /** How long the pen rests before ink is saved; other changes are saved right away. */
+    val inkDelaySeconds: Int = 1,
     /** Drawn in white on a black band along the bottom of every image; blank: no band. */
     val captionText: String = "",
 ) {
     val anyOn: Boolean get() = notes || tasks
 
     companion object {
-        val INK_DELAY_CHOICES = listOf(1, 10, 30, 60)
+        val INK_DELAY_CHOICES = listOf(1, 2, 10, 30)
     }
 }
 

@@ -349,7 +349,16 @@ fun TaskDatePickerDialog(
     onDismiss: () -> Unit
 ) {
     val theme = EInkTheme.TaskDatePickerDialog
-    var selectedDate by remember { mutableStateOf<String?>(null) }
+    val today = remember { LocalDate.now() }
+    val todayStr = remember(today) { today.toString() }
+    val rawNextDayStr = remember(currentDate) {
+        runCatching { LocalDate.parse(currentDate).plusDays(1).toString() }.getOrDefault(today.plusDays(1).toString())
+    }
+    val secondQuickDateStr = if (rawNextDayStr == todayStr) today.plusDays(1).toString() else rawNextDayStr
+    val secondQuickLabel = if (currentDate == todayStr || rawNextDayStr == todayStr) "Tomorrow" else "Next Day"
+    var selectedDate by remember(currentDate) {
+        mutableStateOf<String?>(if (currentDate != todayStr) todayStr else secondQuickDateStr)
+    }
 
     Popup(
         alignment = Alignment.Center,
@@ -383,7 +392,30 @@ fun TaskDatePickerDialog(
                     color = theme.titleColor
                 )
 
-                Spacer(modifier = Modifier.height(theme.headerToNavSpacing))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val todayEnabled = currentDate != todayStr
+                    QuickDateChoiceButton(
+                        label = "Today",
+                        selected = selectedDate == todayStr && todayEnabled,
+                        enabled = todayEnabled,
+                        onClick = { selectedDate = todayStr },
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickDateChoiceButton(
+                        label = secondQuickLabel,
+                        selected = selectedDate == secondQuickDateStr,
+                        enabled = true,
+                        onClick = { selectedDate = secondQuickDateStr },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // Date picker content
                 TaskDatePickerContent(
@@ -699,7 +731,7 @@ fun MoveMemoPageDialog(
 }
 
 @Composable
-private fun QuickDateChoiceButton(
+internal fun QuickDateChoiceButton(
     label: String,
     selected: Boolean,
     enabled: Boolean,

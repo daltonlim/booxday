@@ -204,6 +204,8 @@ fun ToolbarMenu(
     maxHeight: Dp = Dp.Unspecified,
     onClearPage: () -> Unit,
     onDeletePage: () -> Unit,
+    onMoveTasks: (() -> Unit)? = null,
+    onCopyTasks: (() -> Unit)? = null,
     onScreenRefresh: () -> Unit = {},
     onClose: () -> Unit
 ) {
@@ -539,6 +541,30 @@ fun ToolbarMenu(
                             }
 
                             DividerCentered()
+                        } else if (activeTab == EditorTab.Tasks && state.dayDate != null) {
+                            if (onCopyTasks != null) {
+                                MenuItem(
+                                    label = "Copy Tasks to Date...",
+                                    icon = Icons.Default.ContentCopy
+                                ) {
+                                    onClose()
+                                    onCopyTasks()
+                                }
+
+                                DividerCentered()
+                            }
+
+                            if (onMoveTasks != null) {
+                                MenuItem(
+                                    label = "Move Tasks to Date...",
+                                    icon = Icons.AutoMirrored.Filled.DriveFileMove
+                                ) {
+                                    onClose()
+                                    onMoveTasks()
+                                }
+
+                                DividerCentered()
+                            }
                         }
 
                         // Both tabs: Delete Page
@@ -652,6 +678,12 @@ private fun ToolMenuRow(
             )
         }
     }
+}
+
+/** A tool's own menu made of plain tools (the pocket calendar views), the selected one inverted. */
+@Composable
+fun ToolMenuRows(tools: List<ToolbarMenuTool>, onClose: () -> Unit) {
+    tools.forEach { tool -> ToolMenuRow(tool = tool, onOpenPage = {}, onClose = onClose) }
 }
 
 /** The first row of a tool's own menu: back to the list. */

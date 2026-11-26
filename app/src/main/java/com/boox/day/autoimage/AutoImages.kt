@@ -33,9 +33,13 @@ import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -68,10 +72,10 @@ object AutoImages {
     private const val RECENT_PAGES = 50
     private const val TASKS_PREFIX = "todo-page-"
     private const val TASKS_LIST = "todo-list.png"
-    private const val QUIET_MS = 5_000L
+    private const val QUIET_MS = 250L
 
     /** Wait after a memo or tasks page is opened, so scrolling through pages saves only the one it stops on. */
-    private const val OPENED_DELAY_MS = 2_000L
+    private const val OPENED_DELAY_MS = 250L
     private const val KEY_OPENED_KIND = "opened_kind"
     private const val KIND_MEMO = "memo"
     private const val KIND_TASKS = "tasks"
@@ -86,6 +90,10 @@ object AutoImages {
     private const val MIN_TASKS_GEOMETRY_PX = 10f
 
     private val mutex = Mutex()
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val hashCache = ConcurrentHashMap<String, Int>()
+    private var pendingSaveJob: Job? = null
+    @Volatile private var hasPendingChange = false
     private var watcher: DayDataWatcher? = null
     private var watcherInkDelay = 0
     private var appContext: Context? = null
@@ -115,6 +123,8 @@ object AutoImages {
             requestSave(app, force = true)
         } else {
             stopFollowing(app)
+            pendingSaveJob?.cancel()
+            hasPendingChange = false
             WorkManager.getInstance(app).cancelUniqueWork(WORK_NOW)
         }
     }
@@ -145,12 +155,27 @@ object AutoImages {
         if (settings(context).anyOn) requestSave(context, delayMs = OPENED_DELAY_MS)
     }
 
+    /** MainActivity.onStop: flush any pending save immediately before the screen sleeps (skips disk write if unchanged). */
+    fun onAppBackground(context: Context) {
+        val app = context.applicationContext
+        ioScope.launch {
+            if (settings(app).anyOn) {
+                pendingSaveJob?.cancel()
+                runCatching { saveAll(app) }
+            }
+        }
+    }
+
     fun requestSave(context: Context, force: Boolean = false, delayMs: Long = 0L) {
-        val request = OneTimeWorkRequestBuilder<AutoImageWorker>()
-            .setInputData(workDataOf(AutoImageWorker.KEY_FORCE to force))
-            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
-            .build()
-        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(WORK_NOW, ExistingWorkPolicy.REPLACE, request)
+        val app = context.applicationContext
+        hasPendingChange = true
+        pendingSaveJob?.cancel()
+        pendingSaveJob = ioScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            if (settings(app).anyOn) {
+                runCatching { saveAll(app, force = force) }
+            }
+        }
     }
 
     /**
@@ -201,6 +226,7 @@ object AutoImages {
                     }
                 }
                 AutoImageFolder.deleteOthers(app, keep, ::isOurImage)
+                hasPendingChange = false
                 lastWrite.succeeded(app)
             } catch (e: Exception) {
                 lastWrite.failed(app, if (e is SecurityException) "the folder can't be written to" else "the images couldn't be saved")
@@ -392,8 +418,10 @@ object AutoImages {
         }
         val hash = png.contentHashCode()
         val prefs = prefs(context)
-        if (!force && prefs.getInt(hashKey(name), 0) == hash) return false
+        val prevHash = hashCache[name] ?: prefs.getInt(hashKey(name), 0).also { hashCache[name] = it }
+        if (!force && prevHash == hash) return false
         AutoImageFolder.write(context, name, png)
+        hashCache[name] = hash
         prefs.edit().putInt(hashKey(name), hash).apply()
         return true
     }
