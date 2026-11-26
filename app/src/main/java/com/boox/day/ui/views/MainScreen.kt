@@ -1487,6 +1487,7 @@ fun MainScreen(
         }
     }
 
+
     LaunchedEffect(isMainScreenModalBlockingCanvas, agenticPendingTaskRefreshTarget, agenticNeedsVisibleTaskFlush) {
         val refreshTarget = agenticPendingTaskRefreshTarget
         val needsVisibleTaskFlush = agenticNeedsVisibleTaskFlush
@@ -6750,6 +6751,11 @@ private fun PersistentCanvasHost(
                 showDeletePageDialog = true
             }
         }
+        // Parameters, not state: read through these or the check keeps their first values (a page still
+        // loading at startup kept the pen off for the whole session)
+        val shownTab by rememberUpdatedState(currentTab)
+        val memosLoading by rememberUpdatedState(memosIsLoading)
+        val tasksLoading by rememberUpdatedState(tasksIsLoading)
         val isCanvasHostModalBlockingCanvas by remember {
             derivedStateOf {
                 taskBeingMoved != null ||
@@ -6759,8 +6765,8 @@ private fun PersistentCanvasHost(
                     childTaskBeingCopied != null ||
                     recurringSeriesDeleteTask != null ||
                     showDeletePageDialog ||
-                    (currentTab == EditorTab.Memos && memosIsLoading) ||
-                    (currentTab == EditorTab.Tasks && tasksIsLoading)
+                    (shownTab == EditorTab.Memos && memosLoading) ||
+                    (shownTab == EditorTab.Tasks && tasksLoading)
             }
         }
 

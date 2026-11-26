@@ -25,6 +25,7 @@ import com.boox.day.sleepscreen.SleepScreenContent
 import com.boox.day.sleepscreen.SleepScreenPublisher
 import com.boox.day.sleepscreen.SleepSizeClass
 import com.boox.day.tasks.TaskPagination
+import com.boox.day.tasks.TaskRowSpans
 import com.boox.day.today.DayDataWatcher
 import com.boox.day.today.DayDigestLoader
 import com.boox.day.today.LastWrite
@@ -338,7 +339,7 @@ object AutoImages {
         val columnPx = TASKS_CONTROL_COLUMN_WIDTH.value * AppDensity.dpi / 160f
         val tasks = dao.getTasksForPage(date, pageIndex)
         val pageId = tasks.firstOrNull()?.pageId ?: return null
-        val rows = tasks.map { task -> taskRow(task, handwriting.inRow(pageId, date, task.rowIndex)) }
+        val rows = taskRows(tasks, pageId, date, rowCount, handwriting)
         if (rows.none { it.hasContent }) return null
         val page = AutoImageRenderer.tasksPage(
             context, MemoPageContent.load(context, pageId), rows, rowCount, rowsHeight, topOffset, width, columnPx
@@ -365,12 +366,22 @@ object AutoImages {
         return (0..lastIndex).mapNotNull { pageIndex ->
             val tasks = dao.getTasksForPage(date, pageIndex)
             val pageId = tasks.firstOrNull()?.pageId ?: return@mapNotNull null
-            val rows = tasks.map { task -> taskRow(task, handwriting.inRow(pageId, date, task.rowIndex)) }
+            val rows = taskRows(tasks, pageId, date, rowCount, handwriting)
             if (rows.none { it.hasContent }) return@mapNotNull null
             val page = AutoImageRenderer.tasksPage(
                 context, MemoPageContent.load(context, pageId), rows, rowCount, rowsHeight, topOffset, width, columnPx
             )
             toScreen(page, width, height)
+        }
+    }
+
+    /** A task over several lines is one row of the image, with the ink of all its lines. */
+    private fun taskRows(
+        tasks: List<Task>, pageId: String, date: String, rowCount: Int, handwriting: HandwrittenRows
+    ): List<AutoImageRenderer.TaskRow> {
+        val coveredIds = TaskRowSpans.coveredIds(tasks)
+        return tasks.filter { it.id !in coveredIds }.map { task ->
+            taskRow(task, TaskRowSpans.rows(task, rowCount).any { handwriting.inRow(pageId, date, it) })
         }
     }
 
@@ -385,6 +396,7 @@ object AutoImages {
             priority = task.priority,
             text = typed.takeIf { !hasInk },
             isSubtask = task.parentTaskId != null,
+            rowSpan = TaskRowSpans.span(task),
         )
     }
 

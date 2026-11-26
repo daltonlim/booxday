@@ -45,6 +45,8 @@ object AutoImageRenderer {
         /** Typed or converted text, drawn when the row has no ink. */
         val text: String?,
         val isSubtask: Boolean,
+        /** Rows the task takes: handwriting over several lines is one task (tasks/TaskRowSpans). */
+        val rowSpan: Int = 1,
     )
 
     /**
@@ -94,7 +96,8 @@ object AutoImageRenderer {
 
             rows.filter { it.hasContent && it.rowIndex in 0 until rowCount }.forEach { row ->
                 val rowTop = topOffset + row.rowIndex * rowHeight
-                val rowBottom = rowTop + rowHeight
+                val lines = row.rowSpan.coerceIn(1, rowCount - row.rowIndex)
+                val rowBottom = rowTop + rowHeight * lines
                 val cy = rowTop + rowHeight / 2f
                 val taskLeft = drawCheckbox(canvas, row, rowTop, rowHeight)
 
@@ -120,14 +123,22 @@ object AutoImageRenderer {
                     canvas.restore()
 
                     if (row.completed) {
-                        val strikeRight = (taskLeft + strokeSpan * scaleX).coerceAtMost(widthPx - rightMargin)
                         val strikePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                             color = Color.BLACK
                             style = Paint.Style.STROKE
                             strokeWidth = max(3f, rowHeight * 0.045f)
                             strokeCap = Paint.Cap.ROUND
                         }
-                        canvas.drawLine(taskLeft, cy, strikeRight, cy, strikePaint)
+                        // Each written line is struck through, where the scaled ink shows it
+                        for (line in 0 until lines) {
+                            val lineTop = rowTop + line * rowHeight
+                            val lineStrokes = rowStrokes.filter { (it.top + it.bottom) / 2f in lineTop..<lineTop + rowHeight }
+                            if (lineStrokes.isEmpty()) continue
+                            val strikeY = cy + (lineTop + rowHeight / 2f - cy) * scaleX
+                            val strikeRight = (taskLeft + (lineStrokes.maxOf { it.right } - minLeft) * scaleX)
+                                .coerceAtMost(widthPx - rightMargin)
+                            canvas.drawLine(taskLeft, strikeY, strikeRight, strikeY, strikePaint)
+                        }
                     }
                 } else {
                     row.text?.let { drawTypedText(canvas, it, row, rowTop, rowHeight, taskLeft, widthPx - rightMargin) }
